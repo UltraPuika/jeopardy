@@ -356,12 +356,12 @@
             <div class="border-t border-white/10 bg-black/40 p-4 md:p-5 space-y-4 overflow-y-auto shrink min-h-0">
 
                 <div id="bettingControls" class="hidden space-y-3 rounded-lg bg-emerald-500/5 ring-1 ring-emerald-400/30 p-4">
-                    <div id="bettingTeamPickerWrap"><label class="label" for="bettingTeamPicker">Answering team</label><select id="bettingTeamPicker" onchange="updateBettingModalUI()" class="input"></select></div>
+                    <div id="bettingTeamPickerWrap"><label class="label" for="bettingTeamPicker">Answering team</label><select id="bettingTeamPicker" onchange="onBetInput()" class="input"></select></div>
                     <p id="bettingTeamBalance" class="text-sm break-words"></p>
                     <p class="text-sm text-amber-300">Base reward: <strong id="bettingBaseLabel"></strong></p>
                     <div class="flex flex-wrap items-end gap-3">
-                        <div class="flex-1 min-w-0"><label class="label" for="betAmountInput">Additional bet</label><input id="betAmountInput" type="number" min="0" step="1" value="0" oninput="updateBettingModalUI()" class="input"></div>
-                        <button onclick="document.getElementById('betAmountInput').value = '0'; updateBettingModalUI()" class="btn btn-ghost">No bet (0)</button>
+                        <div class="flex-1 min-w-0"><label class="label" for="betAmountInput">Additional bet</label><input id="betAmountInput" type="number" min="0" step="1" value="0" oninput="onBetInput(true)" class="input"></div>
+                        <button onclick="document.getElementById('betAmountInput').value = '0'; onBetInput(true)" class="btn btn-ghost">No bet (0)</button>
                     </div>
                     <p class="text-xs text-slate-400">Maximum allowed: <strong id="bettingMaxLabel"></strong></p>
                     <button id="lockBetBtn" onclick="lockBetAndRevealQuestion()" class="btn btn-gold w-full"><i data-lucide="lock" class="w-4 h-4"></i> Lock bet &amp; reveal question</button>
@@ -432,8 +432,8 @@
                     <div id="playerClueAnswer" class="hidden rounded-2xl bg-black/30 ring-1 ring-amber-400/40 px-5 py-4 text-2xl md:text-5xl font-bold text-amber-300 whitespace-pre-line break-words"></div>
                 </div>
             </div>
-            <div id="playerClueTurn" class="text-lg md:text-2xl font-semibold break-words">
-                <span id="playerClueTeam"></span> <span id="playerCluePhase" class="text-slate-300"></span>
+            <div id="playerClueTurn" class="sticky bottom-0 -mx-6 md:-mx-10 px-6 py-3 bg-[#070b33]/90 text-2xl md:text-5xl font-bold leading-tight break-words">
+                <span id="playerClueTeam" class="font-display text-4xl md:text-7xl"></span> <span id="playerCluePhase" class="text-slate-100"></span>
             </div>
             <div id="hostMissing" class="hidden">
                 <button onclick="openLiveDialog()" class="btn btn-gold"><i data-lucide="smartphone" class="w-4 h-4"></i> Host disconnected. Connect host</button>
@@ -1735,6 +1735,8 @@
                 }
             } else if (msg?.t === 'cmd' && client.role === 'remote') {
                 runRemoteCommand(client, msg);
+            } else if (msg?.t === 'draft' && client.role === 'remote') {
+                setDraftBet(msg);
             }
         }
 
@@ -1783,7 +1785,8 @@
         function buildHostState() {
             const { gameData, activeModalClue, ...state } = gameState;
             if (!activeModalClue) return { ...state, canUndo: historyStack.length > 0, clue: null };
-            const { clue, openSnapshot, failedTeams, attemptedTeams, ...rest } = activeModalClue;
+            // Drafts are left out: a bet being typed must not make other host commands count as outdated.
+            const { clue, openSnapshot, failedTeams, attemptedTeams, draftBet, draftTeamId, ...rest } = activeModalClue;
             return {
                 ...state,
                 canUndo: historyStack.length > 0,
@@ -1827,10 +1830,16 @@
             const teamId = clueState.currentAttemptingTeamId;
             switch (clueState.bettingPhase) {
                 case 'placeBet': {
-                    const team = gameState.teams.find(t => t.id === clueState.selectingTeamId);
-                    return team
-                        ? { teamId: team.id, phase: 'How much do you want to bet?', note: `Balance ${team.score} · Bet from 0 to ${getMaximumAdditionalBet(team)} · Tell the host your bet` }
-                        : { teamId: null, phase: 'Place your bets', note: 'Tell the host who is answering and how much you bet.' };
+                    const team = gameState.teams.find(t => t.id === (clueState.selectingTeamId || clueState.draftTeamId));
+                    if (!team) return { teamId: null, phase: 'Place your bets', note: 'Tell the host who is answering and how much you bet.' };
+                    const max = getMaximumAdditionalBet(team);
+                    const bet = clueState.draftBet;
+                    if (bet === null) return { teamId: team.id, phase: 'How much do you want to bet?', note: `Balance ${team.score} · Bet from 0 to ${max} · Tell the host your bet` };
+                    return {
+                        teamId: team.id,
+                        phase: `Your bet: ${bet}`,
+                        note: bet > max ? `Too high. The maximum is ${max}.` : 'Not locked yet. Tell the host if this is wrong.'
+                    };
                 }
                 case 'answer': return { teamId, phase: `is answering · bet ${clueState.betAmount}`, note };
                 case 'steal': return { teamId, phase: `can steal for ${calculateBettingDelta(clueState, true, true)}`, note };
@@ -2027,12 +2036,17 @@
             const contentKey = JSON.stringify([clue?.openId, question]);
             if (overlay.contentKey !== contentKey) {
                 overlay.contentKey = contentKey;
-                renderRichText(document.getElementById('playerClueText'), question?.question);
+                const textEl = document.getElementById('playerClueText');
+                renderRichText(textEl, question?.question);
+                textEl.classList.toggle('md:text-6xl', !question?.image);
+                textEl.classList.toggle('md:text-4xl', !!question?.image);
                 renderClueMedia(document.getElementById('playerClueMedia'), question);
             }
             const answerEl = document.getElementById('playerClueAnswer');
+            const answerAppeared = answer != null && answerEl.classList.contains('hidden');
             answerEl.textContent = answer ?? '';
             answerEl.classList.toggle('hidden', answer == null);
+            if (answerAppeared) requestAnimationFrame(() => answerEl.scrollIntoView({ block: 'center' }));
             if (!clue) return;
 
             document.getElementById('playerClueCategory').textContent = clue.category;
@@ -2402,6 +2416,8 @@
                 bettingPhase: gameState.bettingModeEnabled ? 'placeBet' : null,
                 bettingTeamId: controlTeamId,
                 betAmount: 0,
+                draftBet: null, // what a host is typing, shown to players before it is locked
+                draftTeamId: null,
                 stealPercent: gameState.bettingStealPercent,
                 attemptedTeams: new Set(),
                 openSnapshot: historyStack[historyStack.length - 1]
@@ -2590,6 +2606,25 @@
                 });
             }
             lucide.createIcons();
+        }
+
+        function onBetInput(typed = false) {
+            updateBettingModalUI();
+            const clueState = gameState.activeModalClue;
+            if (clueState?.bettingPhase !== 'placeBet') return;
+            const { value } = document.getElementById('betAmountInput');
+            const untouched = value.trim() === '' || (!typed && value === '0');
+            const draft = { openId: clueState.openId, teamId: clueState.bettingTeamId, bet: untouched ? null : Number(value) };
+            if (clientLink) sendTo(live.conn, { t: 'draft', ...draft });
+            else setDraftBet(draft);
+        }
+
+        function setDraftBet({ openId, teamId, bet }) {
+            const clueState = gameState.activeModalClue;
+            if (clueState?.bettingPhase !== 'placeBet' || clueState.openId !== openId) return;
+            clueState.draftTeamId = gameState.teams.some(t => t.id === teamId) ? teamId : null;
+            clueState.draftBet = Number.isSafeInteger(bet) && bet >= 0 ? bet : null;
+            renderClueModal();
         }
 
         const isValidBet = (team, bet) => !!team && Number.isInteger(bet) && bet >= 0 && bet <= getMaximumAdditionalBet(team);
