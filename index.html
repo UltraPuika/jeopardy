@@ -73,6 +73,10 @@
         input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
         input[type=color]::-webkit-color-swatch { border: 2px solid rgba(255, 255, 255, .2); border-radius: 9999px; }
         input[type=color]::-moz-color-swatch { border: 2px solid rgba(255, 255, 255, .2); border-radius: 9999px; }
+        body[data-role="remote"] .owner-only, body[data-role="player"] .owner-only,
+        body[data-role="player"] .host-only, body[data-role="display"] .host-only, body:not([data-live]) .live-only,
+        body[data-waiting] main { display: none !important; }
+        body[data-role="player"] .tile { pointer-events: none; }
         ::-webkit-scrollbar { width: 10px; height: 10px; }
         ::-webkit-scrollbar-track { background: transparent; }
         ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .12); border-radius: 9999px; border: 2px solid transparent; background-clip: padding-box; }
@@ -94,7 +98,7 @@
                 </div>
             </div>
 
-            <nav class="flex p-1 rounded-xl bg-white/5 ring-1 ring-white/10">
+            <nav class="owner-only host-only flex p-1 rounded-xl bg-white/5 ring-1 ring-white/10">
                 <button id="navBoardBtn" onclick="switchTab('board')" class="tab tab-active">
                     <i data-lucide="layout-grid" class="w-4 h-4"></i><span>Board</span>
                 </button>
@@ -107,15 +111,25 @@
             </nav>
 
             <div class="flex items-center gap-2">
-                <span id="saveStatus" class="hidden md:inline-flex items-center gap-1.5 text-[11px] text-slate-400 mr-1"></span>
-                <button onclick="undoLastAction()" id="btnUndo" disabled title="Undo last scoring / turn action" class="btn btn-ghost">
+                <span id="saveStatus" class="owner-only hidden md:inline-flex items-center gap-1.5 text-[11px] text-slate-400 mr-1"></span>
+                <button onclick="openLiveDialog()" id="liveBtn" title="Host screen, player screens and extra devices" class="owner-only btn btn-gold">
+                    <i data-lucide="radio" class="w-3.5 h-3.5"></i> <span id="liveBtnLabel">Go live</span>
+                </button>
+                <button onclick="act('undo')" id="btnUndo" disabled title="Undo last scoring / turn action" class="host-only btn btn-ghost">
                     <i data-lucide="undo-2" class="w-3.5 h-3.5"></i> Undo
                 </button>
-                <button onclick="resetCurrentGameScore()" title="Reset scores and played clues" class="btn btn-danger">
+                <button onclick="resetCurrentGameScore()" title="Reset scores and played clues" class="host-only btn btn-danger">
                     <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i> Reset
                 </button>
             </div>
         </div>
+        <div class="live-only host-only border-t border-amber-400/30 bg-amber-400/10 text-amber-200 text-xs">
+            <div class="max-w-7xl mx-auto px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                <span><strong class="uppercase tracking-wider">Host screen</strong> · Questions and answers are visible here. Don't show it to players.</span>
+                <span id="liveStripStatus" class="tabular-nums"></span>
+            </div>
+        </div>
+        <div id="clientStatus" role="status" class="hidden border-t border-white/10 bg-slate-900 text-slate-200 text-sm text-center px-4 py-2"></div>
     </header>
 
     <main class="flex-1 max-w-7xl w-full mx-auto p-3 md:p-6 flex flex-col">
@@ -133,7 +147,7 @@
                 </div>
                 <div class="flex items-center gap-4 text-xs text-slate-400">
                     <span id="cluesLeftDisplay" class="tabular-nums"></span>
-                    <span class="hidden md:inline-flex items-center gap-1.5">
+                    <span class="host-only hidden md:inline-flex items-center gap-1.5">
                         <i data-lucide="mouse-pointer-click" class="w-3.5 h-3.5"></i> Click a team to give / remove control
                     </span>
                 </div>
@@ -316,7 +330,7 @@
                     <div id="modalCategoryTitle" class="font-display text-lg md:text-xl uppercase tracking-wide text-amber-300 truncate"></div>
                     <div id="modalPointValue" class="text-xs text-slate-400"></div>
                 </div>
-                <button onclick="closeQuestionModal()" title="Close (Esc)" class="p-2 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white transition">
+                <button onclick="act('closeClue')" title="Close (Esc)" class="p-2 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white transition">
                     <i data-lucide="x" class="w-5 h-5"></i>
                 </button>
             </div>
@@ -325,13 +339,17 @@
 
             <div class="flex-1 overflow-y-auto px-6 py-8 md:py-12 grid place-items-center text-center">
                 <div class="max-w-3xl w-full space-y-6">
+                    <p id="questionVisibility" class="live-only text-xs font-semibold"></p>
                     <div id="modalQuestionText" class="text-2xl md:text-4xl font-bold leading-snug text-white whitespace-pre-line break-words"></div>
                     <div id="modalQuestionMedia" class="space-y-4 w-full min-w-0"></div>
                     <div id="modalAnswerContainer" class="hidden rounded-2xl bg-black/30 ring-1 ring-amber-400/40 px-5 py-4 animate-pop">
-                        <span class="block text-[11px] uppercase tracking-widest text-emerald-300 font-semibold mb-1">Correct response</span>
+                        <span class="block text-[11px] uppercase tracking-widest text-emerald-300 font-semibold mb-1">Correct response<span id="answerVisibility" class="live-only"></span></span>
                         <p id="modalAnswerText" class="text-xl md:text-2xl font-bold text-amber-300 whitespace-pre-line break-words"></p>
                     </div>
-                    <button id="toggleAnswerBtn" onclick="toggleAnswerReveal()" class="btn btn-ghost"></button>
+                    <div id="revealButtons" class="flex flex-wrap justify-center gap-2">
+                        <button id="toggleQuestionBtn" onclick="act('toggleQuestion')" class="live-only btn"></button>
+                        <button id="toggleAnswerBtn" onclick="act('toggleAnswer')" class="btn btn-ghost"></button>
+                    </div>
                 </div>
             </div>
 
@@ -362,10 +380,10 @@
                         <div id="stageRuleSummary" class="text-slate-400"></div>
                     </div>
                     <div class="grid grid-cols-2 gap-3">
-                        <button id="btnStageCorrect" onclick="submitOutcome('correct')" class="btn py-3.5 text-sm font-bold rounded-xl bg-emerald-500 hover:bg-emerald-400 text-emerald-950 shadow-lg shadow-emerald-500/20">
+                        <button id="btnStageCorrect" onclick="act('submitOutcome', 'correct')" class="btn py-3.5 text-sm font-bold rounded-xl bg-emerald-500 hover:bg-emerald-400 text-emerald-950 shadow-lg shadow-emerald-500/20">
                             <i data-lucide="circle-check" class="w-5 h-5"></i> Correct <span id="btnValCorrect" class="tabular-nums opacity-80">+0</span>
                         </button>
-                        <button id="btnStageWrong" onclick="submitOutcome('wrong')" class="btn py-3.5 text-sm font-bold rounded-xl bg-rose-500 hover:bg-rose-400 text-white shadow-lg shadow-rose-500/20">
+                        <button id="btnStageWrong" onclick="act('submitOutcome', 'wrong')" class="btn py-3.5 text-sm font-bold rounded-xl bg-rose-500 hover:bg-rose-400 text-white shadow-lg shadow-rose-500/20">
                             <i data-lucide="circle-x" class="w-5 h-5"></i> Wrong <span id="btnValWrong" class="tabular-nums opacity-80">-0</span>
                         </button>
                     </div>
@@ -378,29 +396,100 @@
                     </div>
                     <div id="ffaTeamButtons" class="flex flex-wrap justify-center gap-2"></div>
                     <div class="flex justify-center">
-                        <button onclick="submitFFAOutcome(null, true)" class="btn btn-ghost">No one / skip clue</button>
+                        <button onclick="act('skipFFA')" class="btn btn-ghost">No one / skip clue</button>
                     </div>
-                </div>
-
-                <div id="revealOnlyControls" class="hidden text-center space-y-3 p-4 rounded-2xl bg-amber-400/5 ring-1 ring-amber-400/30">
-                    <p class="text-xs font-semibold text-amber-300">All teams have attempted this clue.</p>
-                    <button onclick="revealCorrectAnswerOnly()" class="btn btn-gold px-5 py-2.5">
-                        <i data-lucide="eye" class="w-4 h-4"></i> Show correct answer
-                    </button>
                 </div>
 
                 <div class="flex justify-between items-center pt-3 border-t border-white/10 gap-2 flex-wrap">
                     <span id="clueAttemptStatus" class="text-[11px] text-slate-400 italic"></span>
                     <div class="flex items-center gap-2">
-                        <button onclick="skipClueRevealAnswer()" title="Reveal the answer and mark this clue as played, no score changes" class="btn btn-ghost">
+                        <button id="skipClueBtn" onclick="act('skipClue')" title="Reveal the answer and mark this clue as played, no score changes" class="btn btn-ghost">
                             <i data-lucide="skip-forward" class="w-3.5 h-3.5"></i> Show answer & skip
                         </button>
-                        <button onclick="closeQuestionModal()" class="btn btn-ghost">Close</button>
+                        <button id="closeClueBtn" onclick="if (event.detail < 2) act('closeClue')" class="btn"></button>
                     </div>
                 </div>
             </div>
         </div>
     </div>
+
+    <!-- Player screen clue: filled only from data the host chose to show -->
+    <div id="playerClue" class="fixed inset-0 z-40 hidden overflow-y-auto bg-gradient-to-b from-[#101c86] to-[#070b33]">
+        <div class="min-h-full flex flex-col gap-6 p-6 md:p-10 text-center">
+            <div>
+                <div id="playerClueCategory" class="font-display text-2xl md:text-4xl uppercase tracking-wide text-amber-300 break-words"></div>
+                <div id="playerCluePoints" class="text-sm md:text-lg text-slate-300 mt-1"></div>
+            </div>
+            <div class="flex-1 grid place-items-center">
+                <div class="max-w-5xl w-full space-y-6">
+                    <div id="playerClueWaiting" class="space-y-4">
+                        <div id="playerWaitingTeam" class="font-display text-5xl md:text-8xl break-words"></div>
+                        <div id="playerWaitingPhase" class="text-2xl md:text-5xl font-bold break-words"></div>
+                        <p id="playerWaitingNote" class="text-base md:text-2xl text-slate-300 break-words"></p>
+                    </div>
+                    <div id="playerClueText" class="text-3xl md:text-6xl font-bold leading-snug whitespace-pre-line break-words"></div>
+                    <div id="playerClueMedia" class="space-y-4 w-full min-w-0"></div>
+                    <div id="playerClueAnswer" class="hidden rounded-2xl bg-black/30 ring-1 ring-amber-400/40 px-5 py-4 text-2xl md:text-5xl font-bold text-amber-300 whitespace-pre-line break-words"></div>
+                </div>
+            </div>
+            <div id="playerClueTurn" class="text-lg md:text-2xl font-semibold break-words">
+                <span id="playerClueTeam"></span> <span id="playerCluePhase" class="text-slate-300"></span>
+            </div>
+            <div id="hostMissing" class="hidden">
+                <button onclick="openLiveDialog()" class="btn btn-gold"><i data-lucide="smartphone" class="w-4 h-4"></i> Host disconnected. Connect host</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Live session dialog -->
+    <dialog id="liveDialog" aria-labelledby="liveDialogTitle" class="m-auto w-[calc(100%-1.5rem)] max-w-2xl max-h-[94vh] overflow-y-auto rounded-2xl bg-slate-900 text-white ring-1 ring-white/10 p-5 md:p-6 backdrop:bg-slate-950/80">
+        <div class="flex items-center justify-between gap-3 mb-4">
+            <h2 id="liveDialogTitle" class="text-lg font-bold">Live game</h2>
+            <button onclick="document.getElementById('liveDialog').close()" aria-label="Close" class="p-2 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+        </div>
+        <div id="liveOffPanel" class="space-y-4 text-sm text-slate-300">
+            <p><b class="text-white">This page stays the player screen.</b> Scan a QR code with your phone to become the host. Players see each question here, after the bet if betting is on. The answer appears here when a team gets it right or every team has missed.</p>
+            <button onclick="startLive()" class="btn btn-gold px-5 py-2.5"><i data-lucide="radio" class="w-4 h-4"></i> Go live</button>
+        </div>
+        <div id="liveOnPanel" class="hidden space-y-4">
+            <p id="liveStatusText" role="status" class="text-sm text-slate-300"></p>
+            <p id="liveLocalWarning" class="hidden text-sm text-amber-300">You opened the app from this computer, so these links won't work on other devices. Use the published website for that.</p>
+            <div class="rounded-xl bg-white/5 ring-1 ring-white/10 p-4 flex flex-wrap items-center justify-center gap-5">
+                <div id="hostQr" class="w-52 h-52 shrink-0 rounded-lg bg-white overflow-hidden empty:hidden"></div>
+                <div class="flex-1 min-w-[220px] space-y-2">
+                    <h3 class="text-lg font-semibold">Scan to host</h3>
+                    <p class="text-sm text-slate-300">Use your phone's camera to see questions and control the game.</p>
+                    <p class="text-xs text-rose-300">For the host only. Anyone with this code can see all answers.</p>
+                    <button onclick="copyLiveLink('host')" class="btn btn-ghost"><i data-lucide="link" class="w-4 h-4"></i> Copy host link</button>
+                </div>
+            </div>
+            <div class="rounded-xl bg-white/5 ring-1 ring-white/10 p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h3 id="liveDisplayTitle" class="font-semibold"></h3>
+                    <p id="liveDisplayHint" class="text-xs text-slate-400"></p>
+                </div>
+                <button id="liveDisplayBtn" onclick="switchLiveDisplay()" class="btn btn-ghost"></button>
+            </div>
+            <details id="playerScreens" class="rounded-xl bg-white/5 ring-1 ring-white/10 p-4">
+                <summary class="font-semibold cursor-pointer">Add another player screen</summary>
+                <div class="mt-3 flex flex-wrap items-center gap-4">
+                    <div id="playerQr" class="w-32 h-32 shrink-0 rounded-lg bg-white overflow-hidden empty:hidden"></div>
+                    <div class="flex-1 min-w-[220px] space-y-2">
+                        <p class="text-xs text-slate-400">Shows scores, the board, and only what the host reveals.</p>
+                        <p id="playerLinkText" class="text-xs text-amber-300 break-all select-all"></p>
+                        <div class="flex flex-wrap gap-2">
+                            <button onclick="openPlayerWindow()" class="btn btn-ghost"><i data-lucide="external-link" class="w-4 h-4"></i> Open player window</button>
+                            <button onclick="copyLiveLink('play')" class="btn btn-ghost"><i data-lucide="link" class="w-4 h-4"></i> Copy link</button>
+                        </div>
+                    </div>
+                </div>
+            </details>
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <p class="text-xs text-slate-400">Keep this page open: it runs the game for every device.</p>
+                <button onclick="stopLive()" class="btn btn-danger">End live game</button>
+            </div>
+        </div>
+    </dialog>
 
     <div id="toastHost" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-[60] flex flex-col items-center gap-2 pointer-events-none"></div>
 
@@ -748,6 +837,8 @@
         let saveTimer = null;
 
         function scheduleSave() {
+            if (clientLink) return; // connected screens must never overwrite this browser's own games
+            scheduleLiveSync();
             clearTimeout(saveTimer);
             saveTimer = setTimeout(saveNow, 300);
         }
@@ -780,6 +871,7 @@
         }
 
         function saveNow() {
+            if (clientLink) return;
             clearTimeout(saveTimer);
             try {
                 const { activeModalClue, ...persisted } = gameState;
@@ -810,30 +902,32 @@
                 : '<span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span> Not saved';
         }
 
+        function normalizeState(s) {
+            const teams = normalizeTeams(s.teams, true);
+            if (normalizeBettingSettings(s).bettingModeEnabled) teams.forEach(team => team.score = Math.max(0, team.score));
+            const playedClues = {};
+            if (s.playedClues && typeof s.playedClues === 'object') {
+                Object.keys(s.playedClues).forEach(k => { if (/^\d+_\d+$/.test(k)) playedClues[k] = true; });
+            }
+            return {
+                ...createDefaultState(),
+                gameId: ID_RE.test(s.gameId) ? s.gameId : uid('game'),
+                gameData: normalizeGameData(s.gameData),
+                teams,
+                currentTurnTeamId: teams.some(t => t.id === s.currentTurnTeamId) ? s.currentTurnTeamId : null,
+                playedClues,
+                baseLevelValues: normalizeBaseLevels(s.baseLevelValues),
+                endGameStageEnabled: s.endGameStageEnabled !== false,
+                endGameFFAPointMode: s.endGameFFAPointMode === 'stage4Flat' ? 'stage4Flat' : 'stageProgression',
+                stageRules: normalizeRules(s.stageRules),
+                ...normalizeBettingSettings(s)
+            };
+        }
+
         function loadSavedState() {
             try {
                 const raw = localStorage.getItem(STORAGE_KEY);
-                if (!raw) return null;
-                const s = JSON.parse(raw);
-                const teams = normalizeTeams(s.teams, true);
-                if (normalizeBettingSettings(s).bettingModeEnabled) teams.forEach(team => team.score = Math.max(0, team.score));
-                const playedClues = {};
-                if (s.playedClues && typeof s.playedClues === 'object') {
-                    Object.keys(s.playedClues).forEach(k => { if (/^\d+_\d+$/.test(k)) playedClues[k] = true; });
-                }
-                return {
-                    ...createDefaultState(),
-                    gameId: ID_RE.test(s.gameId) ? s.gameId : uid('game'),
-                    gameData: normalizeGameData(s.gameData),
-                    teams,
-                    currentTurnTeamId: teams.some(t => t.id === s.currentTurnTeamId) ? s.currentTurnTeamId : null,
-                    playedClues,
-                    baseLevelValues: normalizeBaseLevels(s.baseLevelValues),
-                    endGameStageEnabled: s.endGameStageEnabled !== false,
-                    endGameFFAPointMode: s.endGameFFAPointMode === 'stage4Flat' ? 'stage4Flat' : 'stageProgression',
-                    stageRules: normalizeRules(s.stageRules),
-                    ...normalizeBettingSettings(s)
-                };
+                return raw ? normalizeState(JSON.parse(raw)) : null;
             } catch {
                 return null;
             }
@@ -938,6 +1032,7 @@
         }
 
         async function loadFromUrlHash() {
+            if (parseClientLink()) { location.reload(); return; }
             const g = location.hash.match(/^#gist=([0-9a-f]{8,64})\/([\w-]{1,64})$/i);
             if (g) {
                 history.replaceState(null, '', location.href.split('#')[0]);
@@ -1382,8 +1477,577 @@
         }
 
         function updateUndoButtonState() {
-            const btn = document.getElementById('btnUndo');
-            if (btn) btn.disabled = historyStack.length === 0;
+            document.getElementById('btnUndo').disabled = clientLink ? !live.canUndo : historyStack.length === 0;
+            scheduleLiveSync();
+        }
+
+        // ==================== Live sessions ====================
+        // The page that goes live owns the game; every other device connects to it peer-to-peer.
+        // By default that page stays the player screen and hosting happens on a phone (live.display = 'player').
+        // Player screens only ever receive buildPlayerView() / buildPlayerContent(), so hidden clues never leave the host.
+        // Extra host devices prove themselves with the session key and send commands that the owner runs.
+        const LIVE_SESSION_KEY = 'jeopardy.live.v1';
+        const PEER_PREFIX = 'jeopardy-studio-';
+        const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        const RETRY_MS = 2500, PING_MS = 4000, TIMEOUT_MS = 15000;
+        const LIVE_LIBS = {
+            peer: ['https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js', 'sha384-nlUQ8ZqCbvStErob+biJNzSgltf6urV3VGqhfIfzhmg9RXmpeRm76ELw0pYnKlTR'],
+            qr: ['https://unpkg.com/qrcode-generator@1.4.4/qrcode.js', 'sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k']
+        };
+
+        function parseClientLink() {
+            const m = location.hash.match(/^#(?:play=([A-Z0-9]{6})|host=([A-Z0-9]{6})\.([\w-]{22}))$/i);
+            if (!m) return null;
+            return m[1] ? { role: 'player', code: m[1].toUpperCase() } : { role: 'remote', code: m[2].toUpperCase(), key: m[3] };
+        }
+
+        const clientLink = parseClientLink(); // set when this page is a player screen or an extra host device
+        const isPlayerScreen = clientLink?.role === 'player';
+        const live = {
+            status: 'off', // owner page: 'off' | 'connecting' | 'online'
+            display: 'player', // what the owner page shows while live: 'player' | 'host'
+            code: null, key: null, error: '',
+            peer: null, retryTimer: null, syncTimer: null, pingTimer: null,
+            clients: new Set(), sent: {}, rev: 0,
+            // connected devices only
+            conn: null, lastSeen: 0, pending: false, canUndo: false, gameData: null, content: null
+        };
+
+        const isHostScreen = () => clientLink ? !isPlayerScreen : live.status !== 'off' && live.display === 'host';
+        const isPlayerDisplay = () => !clientLink && live.status !== 'off' && live.display === 'player';
+        const countClients = role => [...live.clients].filter(client => client.role === role).length;
+
+        if (clientLink) {
+            document.body.dataset.role = clientLink.role;
+            document.body.dataset.waiting = '';
+            document.title = isPlayerScreen ? 'Jeopardy · Players' : 'Jeopardy · Host';
+            if (!isPlayerScreen) document.body.dataset.live = '';
+        }
+
+        const libPromises = {};
+        function loadLiveLib(name) {
+            return libPromises[name] ??= new Promise((resolve, reject) => {
+                const [src, integrity] = LIVE_LIBS[name];
+                const script = Object.assign(document.createElement('script'), { src, integrity, crossOrigin: 'anonymous', onload: resolve });
+                script.onerror = () => {
+                    script.remove();
+                    delete libPromises[name];
+                    reject(new Error(`Could not load ${src}`));
+                };
+                document.head.appendChild(script);
+            });
+        }
+
+        let wakeLock = null;
+        async function keepScreenAwake() {
+            if (document.visibilityState !== 'visible' || (!clientLink && live.status === 'off')) return;
+            try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
+        }
+
+        function sendTo(conn, message) {
+            if (conn?.open) conn.send(typeof message === 'string' ? message : JSON.stringify(message));
+        }
+
+        // ---- Host actions: run here, or forwarded to the owner page from an extra host device ----
+        const HOST_ACTIONS = {
+            openClue: (catIdx, level) => {
+                const inRange = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
+                if (inRange(catIdx, 0, catCount() - 1) && inRange(level, 1, lvlCount())) openQuestionModal(catIdx, level);
+            },
+            closeClue: () => closeQuestionModal(),
+            toggleQuestion: () => toggleClueVisibility('questionShown'),
+            toggleAnswer: () => toggleClueVisibility('answerShown'),
+            lockBet: (teamId, bet) => lockBet(teamId, bet),
+            submitOutcome: outcome => submitOutcome(outcome === 'correct' ? 'correct' : 'wrong'),
+            submitBettingOutcome: (correct, teamId) => submitBettingOutcome(correct === true, teamId),
+            submitFFAOutcome: (teamId, outcome) => submitFFAOutcome(teamId, outcome === 'correct' ? 'correct' : 'wrong'),
+            skipFFA: () => submitFFAOutcome(null, true),
+            revealAnswer: () => revealCorrectAnswerOnly(),
+            skipClue: () => skipClueRevealAnswer(),
+            toggleControl: teamId => toggleBoardControl(teamId),
+            undo: () => undoLastAction(),
+            reset: () => performReset()
+        };
+
+        function act(name, ...args) {
+            if (isPlayerScreen) return;
+            if (!clientLink) {
+                if (name === 'openClue' && isPlayerDisplay() && !countClients('remote')) {
+                    openLiveDialog(); // nobody could see or control the clue yet
+                    return;
+                }
+                HOST_ACTIONS[name](...args);
+                return;
+            }
+            if (!live.conn?.open || !live.gameData) {
+                toast('Not connected to the game yet.', 'error');
+                return;
+            }
+            if (live.pending) return; // one command at a time, so double taps can't score twice
+            live.pending = true;
+            sendTo(live.conn, { t: 'cmd', rev: live.rev, name, args });
+        }
+
+        // ---- Owner page ----
+        function startLive(session) {
+            if (clientLink || live.status !== 'off') return;
+            const random = n => crypto.getRandomValues(new Uint8Array(n));
+            live.code = session?.code || Array.from(random(6), b => CODE_CHARS[b % CODE_CHARS.length]).join('');
+            live.key = session?.key || toB64Url(random(16));
+            live.display = session?.display === 'host' ? 'host' : 'player';
+            live.status = 'connecting';
+            live.error = '';
+            live.sent = {};
+            saveLiveSession();
+            if (isPlayerDisplay()) switchTab('board');
+            document.getElementById('playerScreens').open = live.display === 'host';
+            live.pingTimer = setInterval(checkClients, PING_MS);
+            openOwnerPeer();
+            keepScreenAwake();
+            updateLiveUI();
+            renderLiveQrCodes();
+            renderClueModal();
+        }
+
+        function saveLiveSession() {
+            try {
+                sessionStorage.setItem(LIVE_SESSION_KEY, JSON.stringify({ code: live.code, key: live.key, display: live.display }));
+            } catch { /* a refresh will need a new session */ }
+        }
+
+        function switchLiveDisplay() {
+            const toHost = live.display === 'player';
+            if (toHost && !confirm('Questions and answers will be visible on this screen. Continue?')) return;
+            live.display = toHost ? 'host' : 'player';
+            saveLiveSession();
+            if (!toHost) switchTab('board');
+            document.getElementById('playerScreens').open = toHost;
+            updateLiveUI();
+            renderClueModal();
+        }
+
+        function resumeLive() {
+            try {
+                const session = JSON.parse(sessionStorage.getItem(LIVE_SESSION_KEY));
+                if (/^[A-Z0-9]{6}$/.test(session?.code) && /^[\w-]{22}$/.test(session?.key)) startLive(session);
+            } catch { /* nothing to resume */ }
+        }
+
+        function stopLive() {
+            if (!confirm('End the live game? All connected screens will be disconnected. Scores stay saved here.')) return;
+            live.clients.forEach(client => sendTo(client.conn, { t: 'ended' }));
+            const peer = live.peer;
+            setTimeout(() => peer?.destroy(), 500); // let the goodbye message go out first
+            clearTimeout(live.retryTimer);
+            clearInterval(live.pingTimer);
+            Object.assign(live, { status: 'off', code: null, key: null, peer: null, retryTimer: null });
+            live.clients.clear();
+            sessionStorage.removeItem(LIVE_SESSION_KEY);
+            wakeLock?.release().catch(() => {});
+            updateLiveUI();
+            renderClueModal();
+        }
+
+        async function openOwnerPeer() {
+            const { code } = live;
+            try {
+                await loadLiveLib('peer');
+            } catch {
+                if (live.code !== code) return;
+                live.error = 'Could not load the connection library. Check your internet connection.';
+                updateLiveUI();
+                live.retryTimer = setTimeout(openOwnerPeer, RETRY_MS);
+                return;
+            }
+            if (live.code !== code) return;
+            const peer = live.peer = new Peer(PEER_PREFIX + code);
+            const recover = () => {
+                if (live.peer !== peer || live.retryTimer || (!peer.destroyed && !peer.disconnected)) return;
+                live.status = 'connecting';
+                updateLiveUI();
+                live.retryTimer = setTimeout(() => {
+                    live.retryTimer = null;
+                    if (live.peer !== peer) return;
+                    if (peer.destroyed) openOwnerPeer();
+                    else if (peer.disconnected) peer.reconnect();
+                }, RETRY_MS);
+            };
+            peer.on('open', () => {
+                if (live.peer !== peer) return;
+                live.status = 'online';
+                live.error = '';
+                updateLiveUI();
+            });
+            peer.on('connection', acceptClient);
+            peer.on('error', err => {
+                if (live.peer !== peer) return;
+                live.error = err.type === 'unavailable-id'
+                    ? 'This session is still open elsewhere. Close other tabs hosting this game.'
+                    : 'Connection problem. Check your internet connection.';
+                updateLiveUI();
+                recover();
+            });
+            peer.on('disconnected', recover);
+            peer.on('close', recover);
+        }
+
+        function acceptClient(conn) {
+            const client = { conn, role: null, lastSeen: Date.now() };
+            live.clients.add(client);
+            conn.on('data', raw => handleClientMessage(client, raw));
+            conn.on('close', () => dropClient(client));
+            conn.on('error', () => dropClient(client));
+        }
+
+        function dropClient(client) {
+            if (!live.clients.delete(client)) return;
+            client.conn.close();
+            updateLiveUI();
+        }
+
+        function checkClients() {
+            live.clients.forEach(client => {
+                if (Date.now() - client.lastSeen > TIMEOUT_MS) dropClient(client);
+                else sendTo(client.conn, { t: 'ping' });
+            });
+        }
+
+        function handleClientMessage(client, raw) {
+            if (!live.clients.has(client)) return;
+            client.lastSeen = Date.now();
+            let msg;
+            try { msg = JSON.parse(raw); } catch { return; }
+
+            if (msg?.t === 'hello' && !client.role) {
+                if (msg.role === 'remote' && msg.key !== live.key) {
+                    sendTo(client.conn, { t: 'denied' });
+                    setTimeout(() => dropClient(client), 500);
+                    return;
+                }
+                flushLive();
+                const firstHost = msg.role === 'remote' && !countClients('remote');
+                client.role = msg.role === 'remote' ? 'remote' : 'player';
+                sendUpdates(client, () => true);
+                updateLiveUI();
+                if (firstHost && isPlayerDisplay()) {
+                    document.getElementById('liveDialog').close(); // takes the host QR code off the players' screen
+                    toast('Host connected.', 'success');
+                }
+            } else if (msg?.t === 'cmd' && client.role === 'remote') {
+                runRemoteCommand(client, msg);
+            }
+        }
+
+        function runRemoteCommand(client, { rev, name, args }) {
+            flushLive();
+            // Ignore commands based on an outdated screen, e.g. when two hosts score the same answer.
+            const stale = rev !== live.rev;
+            try {
+                if (!stale && Object.hasOwn(HOST_ACTIONS, name) && Array.isArray(args)) HOST_ACTIONS[name](...args);
+            } finally {
+                flushLive();
+                sendTo(client.conn, { t: 'ack', stale });
+            }
+        }
+
+        function scheduleLiveSync() {
+            if (clientLink || live.status === 'off' || live.syncTimer) return;
+            live.syncTimer = setTimeout(flushLive, 30);
+        }
+
+        function flushLive() {
+            clearTimeout(live.syncTimer);
+            live.syncTimer = null;
+            if (clientLink || live.status === 'off') return;
+            const previous = live.sent;
+            live.sent = {
+                game: JSON.stringify(gameState.gameData),
+                state: JSON.stringify(buildHostState()),
+                content: JSON.stringify(buildPlayerContent()),
+                view: JSON.stringify(buildPlayerView())
+            };
+            const changed = channel => live.sent[channel] !== previous[channel];
+            if (changed('state')) live.rev++;
+            live.clients.forEach(client => sendUpdates(client, changed));
+        }
+
+        // Large parts (game data, clue media) are separate messages, so they are only sent when they change.
+        function sendUpdates(client, changed) {
+            const [large, small] = { remote: ['game', 'state'], player: ['content', 'view'] }[client.role] || [];
+            if (!large || (!changed(large) && !changed(small))) return;
+            const send = channel => sendTo(client.conn, `{"t":"${channel}","rev":${live.rev},"data":${live.sent[channel]}}`);
+            if (changed(large)) send(large);
+            send(small);
+        }
+
+        function buildHostState() {
+            const { gameData, activeModalClue, ...state } = gameState;
+            if (!activeModalClue) return { ...state, canUndo: historyStack.length > 0, clue: null };
+            const { clue, openSnapshot, failedTeams, attemptedTeams, ...rest } = activeModalClue;
+            return {
+                ...state,
+                canUndo: historyStack.length > 0,
+                clue: { ...rest, failedTeams: [...failedTeams], attemptedTeams: [...attemptedTeams] }
+            };
+        }
+
+        function buildPlayerContent() {
+            const clueState = gameState.activeModalClue;
+            if (!clueState) return null;
+            const { question, image, audio, answer } = clueState.clue;
+            return {
+                question: clueState.questionShown ? { question: question || FALLBACK_CLUE.question, image, audio } : null,
+                answer: clueState.answerShown ? answer || FALLBACK_CLUE.answer : null
+            };
+        }
+
+        function buildPlayerView() {
+            const { gameData, teams, currentTurnTeamId, playedClues, baseLevelValues, bettingModeEnabled, bettingBaseReward, activeModalClue: clueState } = gameState;
+            return {
+                gameData: {
+                    title: gameData.title,
+                    categoryCount: gameData.categoryCount,
+                    levelCount: gameData.levelCount,
+                    categories: gameData.categories.map(({ id, name }) => ({ id, name }))
+                },
+                teams, currentTurnTeamId, playedClues, baseLevelValues, bettingModeEnabled, bettingBaseReward,
+                clue: clueState && {
+                    openId: clueState.openId,
+                    category: gameData.categories[clueState.catIdx]?.name || 'CATEGORY',
+                    points: clueState.basePoints,
+                    ...describeTurnForPlayers(clueState)
+                }
+            };
+        }
+
+        // "note" is shown while the question is hidden, so the player screen always says what is going on.
+        function describeTurnForPlayers(clueState) {
+            if (clueState.finished) return { teamId: clueState.winnerId, phase: clueState.resultText, note: '' };
+            const note = 'Listen to the host for the question.';
+            const teamId = clueState.currentAttemptingTeamId;
+            switch (clueState.bettingPhase) {
+                case 'placeBet': {
+                    const team = gameState.teams.find(t => t.id === clueState.selectingTeamId);
+                    return team
+                        ? { teamId: team.id, phase: 'How much do you want to bet?', note: `Balance ${team.score} · Bet from 0 to ${getMaximumAdditionalBet(team)} · Tell the host your bet` }
+                        : { teamId: null, phase: 'Place your bets', note: 'Tell the host who is answering and how much you bet.' };
+                }
+                case 'answer': return { teamId, phase: `is answering · bet ${clueState.betAmount}`, note };
+                case 'steal': return { teamId, phase: `can steal for ${calculateBettingDelta(clueState, true, true)}`, note };
+            }
+            if (clueState.currentStage === 4 || !teamId) return { teamId: null, phase: 'Any team can answer', note };
+            return { teamId, phase: clueState.currentStage === 2 ? 'can steal' : 'is answering', note };
+        }
+
+        // ---- Live dialog ----
+        const liveLink = role => `${location.href.split('#')[0]}#${role === 'host' ? `host=${live.code}.${live.key}` : `play=${live.code}`}`;
+
+        function openLiveDialog() {
+            updateLiveUI();
+            document.getElementById('liveDialog').showModal();
+        }
+
+        function updateLiveUI() {
+            const on = live.status !== 'off';
+            const hosts = countClients('remote');
+            const playerDisplay = isPlayerDisplay();
+            document.body.toggleAttribute('data-live', on);
+            if (playerDisplay) document.body.dataset.role = 'display';
+            else delete document.body.dataset.role;
+            document.getElementById('hostMissing').classList.toggle('hidden', !playerDisplay || hosts > 0);
+            document.getElementById('liveOffPanel').classList.toggle('hidden', on);
+            document.getElementById('liveOnPanel').classList.toggle('hidden', !on);
+
+            const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+            const devices = `${plural(hosts, 'host device')} and ${plural(countClients('player'), 'other player screen')} connected`;
+            document.getElementById('liveBtnLabel').textContent = !on ? 'Go live'
+                : live.status !== 'online' ? 'Connecting…'
+                : playerDisplay && !hosts ? 'Connect host' : 'Live';
+            if (!on) return;
+            const status = live.status === 'online' ? `Code ${live.code} · ${devices}` : live.error || 'Connecting…';
+            document.getElementById('liveStripStatus').textContent = status;
+            document.getElementById('liveStatusText').textContent = status;
+            document.getElementById('playerLinkText').textContent = liveLink('play');
+            document.getElementById('liveDisplayTitle').textContent = playerDisplay ? 'This page is the player screen' : 'This page is a host screen';
+            document.getElementById('liveDisplayHint').textContent = playerDisplay ? 'Answers stay hidden here until the question is over.' : 'Questions and answers are visible here.';
+            document.getElementById('liveDisplayBtn').textContent = playerDisplay ? 'Host from this page instead' : 'Make this the player screen';
+            document.getElementById('liveLocalWarning').classList.toggle('hidden',
+                location.protocol !== 'file:' && !['localhost', '127.0.0.1'].includes(location.hostname));
+        }
+
+        async function renderLiveQrCodes() {
+            const { code } = live;
+            const targets = { play: 'playerQr', host: 'hostQr' };
+            Object.values(targets).forEach(id => document.getElementById(id).replaceChildren());
+            try { await loadLiveLib('qr'); } catch { return; } // links still work without QR codes
+            if (live.code !== code) return;
+            Object.entries(targets).forEach(([role, id]) => {
+                const qr = qrcode(0, 'M');
+                qr.addData(liveLink(role));
+                qr.make();
+                document.getElementById(id).innerHTML = qr.createSvgTag({ scalable: true, margin: 8 });
+            });
+        }
+
+        async function copyLiveLink(role) {
+            const link = liveLink(role);
+            try {
+                await navigator.clipboard.writeText(link);
+                toast(role === 'host' ? 'Host link copied. Keep it private.' : 'Player link copied.', 'success');
+            } catch {
+                prompt('Copy this link:', link);
+            }
+        }
+
+        function openPlayerWindow() {
+            window.open(liveLink('play'), '_blank', 'noopener,popup,width=1280,height=720');
+        }
+
+        // ---- Connected devices (player screens and extra hosts) ----
+        function setClientStatus(text) {
+            const el = document.getElementById('clientStatus');
+            el.textContent = text;
+            el.classList.toggle('hidden', !text);
+            document.getElementById('liveStripStatus').textContent = text ? 'Not connected' : `Connected · code ${clientLink.code}`;
+        }
+
+        function disconnectFromHost(text) {
+            const { peer } = live;
+            Object.assign(live, { peer: null, conn: null, pending: false });
+            clearInterval(live.pingTimer);
+            peer?.destroy();
+            setClientStatus(text);
+        }
+
+        async function connectToHost() {
+            setClientStatus(live.lastSeen ? 'Connection lost. Reconnecting…' : `Connecting to game ${clientLink.code}…`);
+            try {
+                await loadLiveLib('peer');
+            } catch {
+                setClientStatus('No internet connection. Retrying…');
+                setTimeout(connectToHost, RETRY_MS);
+                return;
+            }
+            const peer = live.peer = new Peer();
+            live.lastSeen = Date.now();
+            const retry = text => {
+                if (live.peer !== peer) return;
+                disconnectFromHost(text);
+                setTimeout(connectToHost, RETRY_MS);
+            };
+            live.pingTimer = setInterval(() => {
+                if (Date.now() - live.lastSeen > TIMEOUT_MS) retry('Connection lost. Reconnecting…');
+            }, PING_MS);
+            peer.on('open', () => {
+                if (live.peer !== peer || live.conn) return;
+                const conn = live.conn = peer.connect(PEER_PREFIX + clientLink.code, { reliable: true });
+                conn.on('open', () => sendTo(conn, { t: 'hello', role: clientLink.role, key: clientLink.key }));
+                conn.on('data', raw => { if (live.peer === peer) handleHostMessage(raw); });
+                conn.on('close', () => retry('Connection lost. Reconnecting…'));
+                conn.on('error', () => retry('Connection lost. Reconnecting…'));
+            });
+            peer.on('error', err => {
+                if (live.conn?.open) return; // the direct link to the host still works
+                retry(err.type === 'peer-unavailable' ? `Game ${clientLink.code} isn't live right now. Retrying…` : 'Could not connect. Retrying…');
+            });
+        }
+
+        function handleHostMessage(raw) {
+            live.lastSeen = Date.now();
+            let msg;
+            try { msg = JSON.parse(raw); } catch { return; }
+            switch (msg?.t) {
+                case 'ping':
+                    sendTo(live.conn, { t: 'pong' });
+                    break;
+                case 'game':
+                    live.gameData = normalizeGameData(msg.data);
+                    break;
+                case 'state':
+                    live.rev = msg.rev;
+                    live.canUndo = msg.data.canUndo === true;
+                    gameState = { ...normalizeState(msg.data), gameData: live.gameData };
+                    gameState.activeModalClue = reviveClue(msg.data.clue);
+                    renderConnectedGame();
+                    renderClueModal();
+                    break;
+                case 'content':
+                    live.content = msg.data;
+                    break;
+                case 'view':
+                    gameState = normalizeState(msg.data);
+                    renderConnectedGame();
+                    renderPlayerClue(msg.data.clue, live.content);
+                    break;
+                case 'ack':
+                    live.pending = false;
+                    if (msg.stale) toast('The game just changed on another device. Check the screen and try again.');
+                    break;
+                case 'denied':
+                    disconnectFromHost('This host link is not valid. Ask for a new one.');
+                    break;
+                case 'ended':
+                    disconnectFromHost('The host ended this live game.');
+                    break;
+            }
+        }
+
+        function renderConnectedGame() {
+            delete document.body.dataset.waiting;
+            setClientStatus('');
+            renderScoreboard();
+            renderBoard();
+            updateHeaderTitle();
+            updateUndoButtonState();
+        }
+
+        function reviveClue(data) {
+            if (!data) return null;
+            const catIdx = clampInt(data.catIdx, 0, 7, 0);
+            const level = clampInt(data.level, 1, 8, 1);
+            const toSet = list => new Set(Array.isArray(list) ? list : []);
+            return {
+                ...data, catIdx, level,
+                clue: findClue(catIdx, level),
+                basePoints: Number(data.basePoints) || 0,
+                betAmount: Number(data.betAmount) || 0,
+                stealPercent: Number(data.stealPercent) || 0,
+                failedTeams: toSet(data.failedTeams),
+                attemptedTeams: toSet(data.attemptedTeams)
+            };
+        }
+
+        function renderPlayerClue(clue, content) {
+            const overlay = document.getElementById('playerClue');
+            overlay.classList.toggle('hidden', !clue);
+            const question = clue ? content?.question : null;
+            const answer = clue ? content?.answer : null;
+
+            // Media is rebuilt only when needed, so scoring doesn't restart audio that is playing.
+            const contentKey = JSON.stringify([clue?.openId, question]);
+            if (overlay.contentKey !== contentKey) {
+                overlay.contentKey = contentKey;
+                renderRichText(document.getElementById('playerClueText'), question?.question);
+                renderClueMedia(document.getElementById('playerClueMedia'), question);
+            }
+            const answerEl = document.getElementById('playerClueAnswer');
+            answerEl.textContent = answer ?? '';
+            answerEl.classList.toggle('hidden', answer == null);
+            if (!clue) return;
+
+            document.getElementById('playerClueCategory').textContent = clue.category;
+            document.getElementById('playerCluePoints').textContent = `${clue.points} points`;
+            const team = gameState.teams.find(t => t.id === clue.teamId);
+            ['playerClueTeam', 'playerWaitingTeam'].forEach(id => {
+                const el = document.getElementById(id);
+                el.textContent = team?.name ?? '';
+                el.style.color = team?.color ?? '';
+            });
+            ['playerCluePhase', 'playerWaitingPhase'].forEach(id => { document.getElementById(id).textContent = clue.phase; });
+            document.getElementById('playerWaitingNote').textContent = clue.note;
+            const waiting = !question && answer == null;
+            document.getElementById('playerClueWaiting').classList.toggle('hidden', !waiting);
+            document.getElementById('playerClueTurn').classList.toggle('hidden', waiting);
         }
 
         // ==================== Init & navigation ====================
@@ -1399,28 +2063,39 @@
         }
 
         async function init() {
+            document.addEventListener('keydown', e => {
+                if (e.key === 'Escape' && gameState.activeModalClue && !isPlayerDisplay()) act('closeClue');
+            });
+            document.addEventListener('visibilitychange', keepScreenAwake);
+            if (clientLink) {
+                window.addEventListener('hashchange', () => location.reload());
+                lucide.createIcons();
+                keepScreenAwake();
+                connectToHost();
+                return;
+            }
             renderStageCards();
             loadCloudConfig();
             const saved = loadSavedState();
             if (saved) gameState = saved;
             renderAll();
             renderCloudPanel();
-            setAnswerButton(false);
             lucide.createIcons();
             saveNow();
+            resumeLive();
 
             await loadFromUrlHash();
             pullFromGist();
             window.addEventListener('hashchange', loadFromUrlHash);
-            window.addEventListener('pagehide', saveNow);
+            window.addEventListener('pagehide', e => {
+                saveNow();
+                if (!e.persisted) live.peer?.destroy(); // frees the session code so a refresh can reclaim it
+            });
             window.addEventListener('focus', () => { if (Date.now() - cloud.lastSync > 30000) pullFromGist(); });
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState !== 'hidden') return;
                 saveNow();
                 pushToGist(true);
-            });
-            document.addEventListener('keydown', e => {
-                if (e.key === 'Escape' && gameState.activeModalClue) closeQuestionModal();
             });
         }
 
@@ -1527,17 +2202,21 @@
                         <span class="font-display text-3xl md:text-4xl tabular-nums leading-none ${team.score < 0 ? 'text-rose-400' : 'text-white'}">${team.score}</span>
                         ${isControl ? '<span class="shrink-0 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide bg-amber-400 text-slate-900 px-1.5 py-0.5 rounded-md"><i data-lucide="crown" class="w-3 h-3"></i>Control</span>' : ''}
                     </div>`;
-                card.onclick = () => {
-                    saveStateSnapshot();
-                    gameState.currentTurnTeamId = gameState.currentTurnTeamId === team.id ? null : team.id;
-                    renderScoreboard();
-                };
+                card.disabled = isPlayerScreen;
+                card.onclick = () => act('toggleControl', team.id);
                 container.appendChild(card);
             });
 
             updateTurnDisplay();
             lucide.createIcons();
             scheduleSave();
+        }
+
+        function toggleBoardControl(teamId) {
+            if (!gameState.teams.some(t => t.id === teamId)) return;
+            saveStateSnapshot();
+            gameState.currentTurnTeamId = gameState.currentTurnTeamId === teamId ? null : teamId;
+            renderScoreboard();
         }
 
         function updateTurnDisplay() {
@@ -1570,14 +2249,14 @@
                     const isPlayed = !!gameState.playedClues[`${catIdx}_${level}`];
                     const tile = document.createElement('button');
                     tile.type = 'button';
-                    tile.disabled = isPlayed;
+                    tile.disabled = isPlayed || isPlayerScreen;
                     if (isPlayed) {
                         tile.className = 'rounded-xl bg-white/[0.02] ring-1 ring-white/5 cursor-default';
                         tile.setAttribute('aria-label', 'Played');
                     } else {
                         tile.className = 'tile rounded-xl grid place-items-center';
                         tile.innerHTML = `<span class="font-display text-3xl md:text-5xl gold-text">${getBasePointsForLevel(level)}</span>`;
-                        tile.onclick = () => openQuestionModal(catIdx, level);
+                        tile.onclick = () => act('openClue', catIdx, level);
                     }
                     grid.appendChild(tile);
                 });
@@ -1609,10 +2288,77 @@
         }
 
         // ==================== Clue modal ====================
-        function setAnswerButton(shown) {
-            document.getElementById('toggleAnswerBtn').innerHTML = shown
-                ? '<i data-lucide="eye-off" class="w-4 h-4"></i> Hide response'
-                : '<i data-lucide="eye" class="w-4 h-4"></i> Show response';
+        const FALLBACK_CLUE = { question: 'No question defined.', answer: 'No answer.' };
+
+        function findClue(catIdx, level) {
+            return gameState.gameData.categories[catIdx]?.clues.find(c => c.level === level) || FALLBACK_CLUE;
+        }
+
+        // Draws the whole clue dialog from gameState, so host devices can rebuild it from synced state.
+        function renderClueModal() {
+            scheduleLiveSync();
+            const modal = document.getElementById('questionModal');
+            const playerDisplay = isPlayerDisplay();
+            if (!clientLink) renderPlayerClue(playerDisplay ? buildPlayerView().clue : null, buildPlayerContent());
+            const clueState = playerDisplay ? null : gameState.activeModalClue;
+            if (!clueState) {
+                modal.querySelectorAll('audio').forEach(audio => audio.pause());
+                modal.classList.add('hidden');
+                delete modal.dataset.openId;
+                delete modal.dataset.questionKey;
+                return;
+            }
+
+            const hosting = isHostScreen();
+            const placing = clueState.bettingPhase === 'placeBet';
+            const questionVisible = hosting || !placing;
+            const { clue, openId } = clueState;
+
+            if (modal.dataset.openId !== openId) {
+                modal.dataset.openId = openId;
+                document.getElementById('modalCategoryTitle').textContent = gameState.gameData.categories[clueState.catIdx]?.name || 'CATEGORY';
+                document.getElementById('modalPointValue').textContent = `Level ${clueState.level} · ${clueState.basePoints} points`;
+                document.getElementById('modalAnswerText').textContent = clue.answer || FALLBACK_CLUE.answer;
+                document.getElementById('betAmountInput').value = '0';
+                document.getElementById('bettingTeamPicker').innerHTML = gameState.teams.map(team => `<option value="${esc(team.id)}">${esc(team.name)}</option>`).join('');
+            }
+            // Media is rebuilt only when needed, so scoring doesn't restart audio that is playing.
+            const questionKey = `${openId}:${questionVisible}`;
+            if (modal.dataset.questionKey !== questionKey) {
+                modal.dataset.questionKey = questionKey;
+                renderRichText(document.getElementById('modalQuestionText'), clue.question || FALLBACK_CLUE.question);
+                renderClueMedia(document.getElementById('modalQuestionMedia'), questionVisible ? clue : null);
+            }
+
+            document.getElementById('modalQuestionText').classList.toggle('hidden', !questionVisible);
+            document.getElementById('modalAnswerContainer').classList.toggle('hidden', !hosting && !clueState.answerShown);
+            document.getElementById('revealButtons').classList.toggle('hidden', placing);
+
+            const icon = shown => `<i data-lucide="${shown ? 'eye-off' : 'eye'}" class="w-4 h-4"></i>`;
+            const forPlayers = shown => shown ? 'Hide' : 'Show';
+            const questionBtn = document.getElementById('toggleQuestionBtn');
+            questionBtn.innerHTML = `${icon(clueState.questionShown)} ${forPlayers(clueState.questionShown)} question ${clueState.questionShown ? 'from' : 'to'} players`;
+            questionBtn.classList.toggle('btn-gold', !clueState.questionShown);
+            questionBtn.classList.toggle('btn-ghost', clueState.questionShown);
+            document.getElementById('toggleAnswerBtn').innerHTML = `${icon(clueState.answerShown)} ${hosting
+                ? `${forPlayers(clueState.answerShown)} answer ${clueState.answerShown ? 'from' : 'to'} players`
+                : `${forPlayers(clueState.answerShown)} response`}`;
+
+            const visibility = document.getElementById('questionVisibility');
+            visibility.textContent = clueState.questionShown ? 'Players can see this question' : 'Only hosts can see this question';
+            visibility.classList.toggle('text-emerald-300', clueState.questionShown);
+            visibility.classList.toggle('text-amber-300', !clueState.questionShown);
+            document.getElementById('answerVisibility').textContent = clueState.answerShown ? ' · visible to players' : ' · hidden from players';
+
+            const closeBtn = document.getElementById('closeClueBtn');
+            closeBtn.textContent = clueState.finished ? 'Back to board' : 'Close';
+            closeBtn.classList.toggle('btn-gold', clueState.finished);
+            closeBtn.classList.toggle('btn-ghost', !clueState.finished);
+            document.getElementById('skipClueBtn').classList.toggle('hidden', clueState.finished);
+
+            updateModalUIState();
+            document.getElementById('clueAttemptStatus').textContent = clueState.status;
+            modal.classList.remove('hidden');
             lucide.createIcons();
         }
 
@@ -1626,9 +2372,6 @@
             }
             if (gameState.playedClues[`${catIdx}_${level}`]) return;
             saveStateSnapshot();
-            const category = gameState.gameData.categories[catIdx];
-            const fallback = { question: 'No question defined.', answer: 'No answer.' };
-            const clue = category?.clues?.find(c => c.level === level) || fallback;
             const basePts = getBasePointsForLevel(level);
             const controlTeamId = gameState.currentTurnTeamId;
 
@@ -1639,9 +2382,16 @@
             }
 
             gameState.activeModalClue = {
+                openId: uid('clue'),
                 catIdx,
                 level,
-                clue,
+                clue: findClue(catIdx, level),
+                questionShown: !gameState.bettingModeEnabled, // to player screens; with betting, only once the bet is locked
+                answerShown: false,
+                finished: false,
+                winnerId: null,
+                resultText: '',
+                status: gameState.bettingModeEnabled ? 'Lock the bet to continue.' : 'Mark Correct or Wrong to proceed.',
                 basePoints: basePts,
                 selectingTeamId: controlTeamId,
                 currentAttemptingTeamId: controlTeamId,
@@ -1657,62 +2407,41 @@
                 openSnapshot: historyStack[historyStack.length - 1]
             };
 
-            document.getElementById('modalCategoryTitle').textContent = category ? category.name : 'CATEGORY';
-            document.getElementById('modalPointValue').textContent = `Level ${level} · ${basePts} points`;
-            renderRichText(document.getElementById('modalQuestionText'), clue.question || fallback.question);
-            renderClueMedia(document.getElementById('modalQuestionMedia'), gameState.bettingModeEnabled ? null : clue);
-            document.getElementById('modalAnswerText').textContent = clue.answer || fallback.answer;
-            document.getElementById('modalAnswerContainer').classList.add('hidden');
-            setAnswerButton(false);
-            document.getElementById('betAmountInput').value = '0';
-            document.getElementById('bettingTeamPicker').innerHTML = gameState.teams.map(team => `<option value="${esc(team.id)}">${esc(team.name)}</option>`).join('');
-            document.getElementById('modalQuestionText').classList.toggle('hidden', gameState.bettingModeEnabled);
-            document.getElementById('toggleAnswerBtn').classList.toggle('hidden', gameState.bettingModeEnabled);
-            document.getElementById('btnStageCorrect').onclick = () => submitOutcome('correct');
-            document.getElementById('btnStageWrong').onclick = () => submitOutcome('wrong');
-            document.getElementById('clueAttemptStatus').textContent = 'Mark Correct or Wrong to proceed.';
-
-            updateModalUIState();
-            document.getElementById('questionModal').classList.remove('hidden');
-            lucide.createIcons();
+            renderClueModal();
         }
 
-        function showOnlyRevealControls() {
-            document.getElementById('standardStageControls').classList.add('hidden');
-            document.getElementById('ffaStageControls').classList.add('hidden');
-            document.getElementById('revealOnlyControls').classList.remove('hidden');
+        // Ends the clue: marks it played, passes board control and shows the answer until the host returns to the board.
+        function finishClue({ winner = null, delta = 0, nextTeamId, status }) {
+            const clueState = gameState.activeModalClue;
+            if (clueState.bettingPhase === 'placeBet') clueState.questionShown = true;
+            if (clueState.bettingPhase) clueState.bettingPhase = 'done';
+            clueState.answerShown = true;
+            clueState.finished = true;
+            clueState.winnerId = winner?.id ?? null;
+            clueState.resultText = winner ? `answered correctly · ${fmt(delta)}` : status;
+            clueState.status = winner ? `${winner.name} answered correctly (${fmt(delta)} pts).` : status;
+
+            if (nextTeamId) gameState.currentTurnTeamId = nextTeamId;
+            else if (clueState.selectingTeamId) gameState.currentTurnTeamId = getNextTeamId(clueState.selectingTeamId);
+            gameState.playedClues[`${clueState.catIdx}_${clueState.level}`] = true;
+            checkEndGameStageTrigger();
+            renderScoreboard();
+            renderBoard();
+            renderClueModal();
+        }
+
+        function finishClueUnanswered() {
+            finishClue({ status: 'No team answered correctly' });
         }
 
         function revealCorrectAnswerOnly() {
-            if (!gameState.activeModalClue) return;
-            if (gameState.activeModalClue.bettingPhase === 'done') return;
-            forceRevealAnswer();
-
             const clueState = gameState.activeModalClue;
-            if (clueState.bettingPhase) {
-                clueState.bettingPhase = 'done';
-                document.getElementById('modalQuestionText').classList.remove('hidden');
-                renderClueMedia(document.getElementById('modalQuestionMedia'), clueState.clue);
-                document.getElementById('bettingControls').classList.add('hidden');
-                document.getElementById('bettingStealControls').classList.add('hidden');
-            }
-            if (clueState.selectingTeamId) {
-                gameState.currentTurnTeamId = getNextTeamId(clueState.selectingTeamId);
-            }
-            gameState.playedClues[`${clueState.catIdx}_${clueState.level}`] = true;
-            checkEndGameStageTrigger();
-
-            renderScoreboard();
-            renderBoard();
-            showOnlyRevealControls();
-            document.getElementById('revealOnlyControls').classList.add('hidden');
-            document.getElementById('clueAttemptStatus').textContent = 'Answer revealed. Close to continue.';
+            if (clueState && !clueState.finished) finishClue({ status: 'Answer revealed' });
         }
 
         function skipClueRevealAnswer() {
-            if (!gameState.activeModalClue) return;
-            revealCorrectAnswerOnly();
-            document.getElementById('clueAttemptStatus').textContent = 'Clue skipped - answer revealed, no scores changed.';
+            const clueState = gameState.activeModalClue;
+            if (clueState && !clueState.finished) finishClue({ status: 'Clue skipped, no scores changed' });
         }
 
         function updateModalUIState() {
@@ -1730,7 +2459,8 @@
             // Endgame FFA = clue opened with no board control; otherwise Stage 4 is just a fallback.
             const isEndgameFFA = stage === 4 && !clueState.selectingTeamId;
 
-            document.getElementById('revealOnlyControls').classList.add('hidden');
+            document.getElementById('bettingControls').classList.add('hidden');
+            document.getElementById('bettingStealControls').classList.add('hidden');
 
             const stageNames = {
                 1: 'Stage 1 · Selecting team',
@@ -1752,6 +2482,12 @@
 
             const stdControls = document.getElementById('standardStageControls');
             const ffaControls = document.getElementById('ffaStageControls');
+
+            if (clueState.finished) {
+                stdControls.classList.add('hidden');
+                ffaControls.classList.add('hidden');
+                return;
+            }
 
             if (stage === 4 || !activeTeam) {
                 stdControls.classList.add('hidden');
@@ -1815,8 +2551,7 @@
             document.getElementById('bettingStealControls').classList.toggle('hidden', !stealing);
             document.getElementById('standardStageControls').classList.toggle('hidden', clueState.bettingPhase !== 'answer');
             document.getElementById('ffaStageControls').classList.add('hidden');
-            document.getElementById('revealOnlyControls').classList.toggle('hidden', clueState.bettingPhase !== 'exhausted');
-            document.getElementById('modalStageBanner').textContent = placing ? 'Additional bet' : stealing ? 'Steal opportunity' : 'Bet locked';
+            document.getElementById('modalStageBanner').textContent = placing ? 'Additional bet' : stealing ? 'Steal opportunity' : clueState.finished ? 'Clue finished' : 'Bet locked';
             if (placing) {
                 const picker = document.getElementById('bettingTeamPicker');
                 clueState.bettingTeamId = clueState.selectingTeamId || picker.value;
@@ -1849,7 +2584,7 @@
                     button.textContent = correct ? `Correct +${reward}` : 'Wrong +0';
                     button.onclick = event => {
                         if (event.detail > 1) return;
-                        submitBettingOutcome(correct, team.id, clueState);
+                        act('submitBettingOutcome', correct, team.id);
                     };
                     buttons.appendChild(button);
                 });
@@ -1857,65 +2592,64 @@
             lucide.createIcons();
         }
 
+        const isValidBet = (team, bet) => !!team && Number.isInteger(bet) && bet >= 0 && bet <= getMaximumAdditionalBet(team);
+
         function lockBetAndRevealQuestion() {
             const clueState = gameState.activeModalClue;
             if (clueState?.bettingPhase !== 'placeBet') return;
             const team = gameState.teams.find(team => team.id === clueState.bettingTeamId);
             const input = document.getElementById('betAmountInput');
             const bet = Number(input.value);
-            if (!team || input.value.trim() === '' || !Number.isInteger(bet) || bet < 0 || bet > getMaximumAdditionalBet(team)) {
+            if (input.value.trim() === '' || !isValidBet(team, bet)) {
                 toast('Enter a whole-number bet between 0 and the maximum allowed.', 'error');
                 return;
             }
-            clueState.betAmount = bet;
-            clueState.bettingPhase = 'answer';
-            clueState.currentAttemptingTeamId = team.id;
-            document.getElementById('modalQuestionText').classList.remove('hidden');
-            renderClueMedia(document.getElementById('modalQuestionMedia'), clueState.clue);
-            document.getElementById('toggleAnswerBtn').classList.remove('hidden');
-            document.getElementById('btnStageCorrect').onclick = () => submitBettingOutcome(true, team.id, clueState);
-            document.getElementById('btnStageWrong').onclick = () => submitBettingOutcome(false, team.id, clueState);
-            document.getElementById('clueAttemptStatus').textContent = `${team.name} locked an additional bet of ${bet}.`;
-            updateBettingModalUI();
+            act('lockBet', team.id, bet);
         }
 
-        function submitBettingOutcome(correct, teamId, expectedClue = gameState.activeModalClue) {
+        function lockBet(teamId, bet) {
             const clueState = gameState.activeModalClue;
-            if (!clueState || clueState !== expectedClue || !['answer', 'steal'].includes(clueState.bettingPhase)) return;
+            const team = gameState.teams.find(team => team.id === teamId);
+            if (clueState?.bettingPhase !== 'placeBet' || !isValidBet(team, bet)) return;
+            if (clueState.selectingTeamId && clueState.selectingTeamId !== teamId) return;
+            clueState.betAmount = bet;
+            clueState.bettingPhase = 'answer';
+            clueState.questionShown = true;
+            clueState.bettingTeamId = clueState.currentAttemptingTeamId = team.id;
+            clueState.status = `${team.name} locked an additional bet of ${bet}.`;
+            renderClueModal();
+        }
+
+        function submitBettingOutcome(correct, teamId) {
+            const clueState = gameState.activeModalClue;
+            if (!clueState || !['answer', 'steal'].includes(clueState.bettingPhase)) return;
             if (clueState.currentAttemptingTeamId !== teamId || clueState.attemptedTeams.has(teamId)) return;
             const team = gameState.teams.find(team => team.id === teamId);
             if (!team) return;
             const stealing = clueState.bettingPhase === 'steal';
             clueState.attemptedTeams.add(teamId);
-            team.score = Math.max(0, team.score + calculateBettingDelta(clueState, correct, stealing));
+            const delta = calculateBettingDelta(clueState, correct, stealing);
+            team.score = Math.max(0, team.score + delta);
             renderScoreboard();
             renderTeams();
             if (correct) {
-                clueState.bettingPhase = 'done';
-                gameState.playedClues[`${clueState.catIdx}_${clueState.level}`] = true;
-                gameState.currentTurnTeamId = !clueState.selectingTeamId ? team.id : getNextTeamId(clueState.selectingTeamId);
-                checkEndGameStageTrigger();
-                renderScoreboard();
-                renderBoard();
-                closeQuestionModal();
+                finishClue({ winner: team, delta, nextTeamId: clueState.selectingTeamId ? null : team.id });
                 return;
             }
             const nextTeamId = getNextTeamId(teamId);
             if (!nextTeamId || clueState.attemptedTeams.has(nextTeamId)) {
-                clueState.bettingPhase = 'exhausted';
-                document.getElementById('clueAttemptStatus').textContent = 'All teams have attempted this clue.';
-            } else {
-                clueState.bettingPhase = 'steal';
-                clueState.currentAttemptingTeamId = nextTeamId;
-                document.getElementById('clueAttemptStatus').textContent = `${team.name} marked wrong. Next team may steal.`;
+                finishClueUnanswered();
+                return;
             }
-            updateBettingModalUI();
+            clueState.bettingPhase = 'steal';
+            clueState.currentAttemptingTeamId = nextTeamId;
+            clueState.status = `${team.name} marked wrong. Next team may steal.`;
+            renderClueModal();
         }
 
         function submitOutcome(outcomeType) {
-            if (!gameState.activeModalClue) return;
-
             const clueState = gameState.activeModalClue;
+            if (!clueState || clueState.finished) return;
             if (clueState.bettingPhase) {
                 if (clueState.bettingPhase === 'answer') submitBettingOutcome(outcomeType === 'correct', clueState.bettingTeamId);
                 return;
@@ -1928,21 +2662,15 @@
             if (attemptingTeam) attemptingTeam.score += delta;
 
             if (outcomeType === 'correct') {
-                gameState.playedClues[`${clueState.catIdx}_${clueState.level}`] = true;
-                gameState.currentTurnTeamId = getNextTeamId(clueState.selectingTeamId);
-                checkEndGameStageTrigger();
-                renderScoreboard();
-                renderBoard();
-                closeQuestionModal();
+                finishClue({ winner: attemptingTeam, delta, status: 'Answered correctly' });
                 return;
             }
 
             if (attemptingTeam) clueState.failedTeams.add(attemptingTeam.id);
 
-            // failedTeams is per-stage; only offer the reveal once the last enabled stage is exhausted.
+            // failedTeams is per-stage; only reveal the answer once the last enabled stage is exhausted.
             if (clueState.failedTeams.size >= gameState.teams.length && (stage === 4 || stage === getLastEnabledStage())) {
-                renderScoreboard();
-                showOnlyRevealControls();
+                finishClueUnanswered();
                 return;
             }
 
@@ -1951,8 +2679,7 @@
             if (stage === 1) {
                 const nextStage = getNextEnabledStage(1);
                 if (!nextStage) {
-                    renderScoreboard();
-                    showOnlyRevealControls();
+                    finishClueUnanswered();
                     return;
                 }
                 clueState.currentStage = nextStage;
@@ -1963,8 +2690,7 @@
                 if (nextTeamId === clueState.selectingTeamId || nextTeamId === clueState.stageStartTeamId) {
                     const nextStage = getNextEnabledStage(stage);
                     if (!nextStage) {
-                        renderScoreboard();
-                        showOnlyRevealControls();
+                        finishClueUnanswered();
                         return;
                     }
                     clueState.currentStage = nextStage;
@@ -1977,9 +2703,8 @@
             }
 
             renderScoreboard();
-            updateModalUIState();
-            document.getElementById('clueAttemptStatus').textContent =
-                `${attemptingTeam ? attemptingTeam.name : 'Team'} marked wrong (${fmt(delta)} pts).`;
+            clueState.status = `${attemptingTeam ? attemptingTeam.name : 'Team'} marked wrong (${fmt(delta)} pts).`;
+            renderClueModal();
         }
 
         function getFFARules(clueState) {
@@ -1998,7 +2723,6 @@
             const rules = getFFARules(clueState);
             const correctDelta = calculateOutcomeDelta(basePts, rules.correct);
             const wrongDelta = calculateOutcomeDelta(basePts, rules.wrong);
-            const allFailed = clueState.failedTeams.size >= gameState.teams.length;
             const pts = `Correct ${fmt(correctDelta)} / Wrong ${fmt(wrongDelta)}`;
 
             const summary = document.getElementById('ffaRuleSummary');
@@ -2023,13 +2747,13 @@
                     ok.style.background = team.color;
                     ok.innerHTML = `<i data-lucide="check" class="w-3.5 h-3.5"></i><span></span><span class="opacity-80 tabular-nums">${fmt(correctDelta)}</span>`;
                     ok.querySelector('span').textContent = team.name;
-                    ok.onclick = () => submitFFAOutcome(team.id, 'correct');
+                    ok.onclick = () => act('submitFFAOutcome', team.id, 'correct');
 
                     const bad = document.createElement('button');
                     bad.className = 'px-2.5 py-2 text-xs font-bold bg-rose-500/15 hover:bg-rose-500/30 text-rose-200 flex items-center gap-1 transition';
                     bad.title = `Mark ${team.name} wrong`;
                     bad.innerHTML = `<i data-lucide="x" class="w-3.5 h-3.5"></i><span class="tabular-nums">${fmt(wrongDelta)}</span>`;
-                    bad.onclick = () => submitFFAOutcome(team.id, 'wrong');
+                    bad.onclick = () => act('submitFFAOutcome', team.id, 'wrong');
 
                     wrap.append(ok, bad);
                 }
@@ -2040,9 +2764,8 @@
                 const reveal = document.createElement('div');
                 reveal.className = 'w-full mt-2 pt-3 border-t border-white/10 flex flex-col items-center gap-2';
                 reveal.innerHTML = `
-                    ${allFailed ? '<p class="text-xs font-semibold text-amber-300">All teams have attempted this clue.</p>' : ''}
                     <button class="btn btn-gold"><i data-lucide="eye" class="w-4 h-4"></i> Show correct answer</button>`;
-                reveal.querySelector('button').onclick = revealCorrectAnswerOnly;
+                reveal.querySelector('button').onclick = () => act('revealAnswer');
                 container.appendChild(reveal);
             }
 
@@ -2052,23 +2775,17 @@
         // Endgame FFA (no selecting team): correct answer claims control.
         // Fallback FFA: control keeps cycling from the original selecting team.
         function submitFFAOutcome(teamId, actionType) {
-            if (!gameState.activeModalClue) return;
-            if (gameState.activeModalClue.bettingPhase) return;
-
             const clueState = gameState.activeModalClue;
+            if (!clueState || clueState.finished || clueState.bettingPhase) return;
             const clueKey = `${clueState.catIdx}_${clueState.level}`;
             const isEndgameFFA = !clueState.selectingTeamId;
             const rules = getFFARules(clueState);
             const team = gameState.teams.find(t => t.id === teamId);
 
             if (team && actionType === 'correct') {
-                team.score += calculateOutcomeDelta(clueState.basePoints, rules.correct);
-                gameState.currentTurnTeamId = isEndgameFFA ? team.id : getNextTeamId(clueState.selectingTeamId);
-                gameState.playedClues[clueKey] = true;
-                checkEndGameStageTrigger();
-                renderScoreboard();
-                renderBoard();
-                closeQuestionModal();
+                const delta = calculateOutcomeDelta(clueState.basePoints, rules.correct);
+                team.score += delta;
+                finishClue({ winner: team, delta, nextTeamId: isEndgameFFA ? team.id : null });
                 return;
             }
 
@@ -2085,11 +2802,12 @@
                     clueState.failedTeams = new Set();
                     status = `Everyone has attempted (last: ${team.name} ${fmt(delta)}). Round resets - all teams may buzz again.`;
                 } else if (allFailed) {
-                    status = `All teams have attempted (${team.name}: ${fmt(delta)}). Show the correct answer to continue.`;
+                    finishClueUnanswered();
+                    return;
                 }
                 renderScoreboard();
-                renderFFATeamButtons();
-                document.getElementById('clueAttemptStatus').textContent = status;
+                clueState.status = status;
+                renderClueModal();
                 return;
             }
 
@@ -2105,7 +2823,6 @@
         }
 
         function closeQuestionModal(discard = false) {
-            document.querySelectorAll('#questionModal audio').forEach(audio => audio.pause());
             const clueState = gameState.activeModalClue;
             if (!discard && clueState?.bettingPhase && !['placeBet', 'done'].includes(clueState.bettingPhase)) {
                 const previous = JSON.parse(clueState.openSnapshot);
@@ -2121,28 +2838,22 @@
                 historyStack.pop();
                 updateUndoButtonState();
             }
-            document.getElementById('questionModal').classList.add('hidden');
-            document.getElementById('bettingControls').classList.add('hidden');
-            document.getElementById('bettingStealControls').classList.add('hidden');
-            document.getElementById('modalQuestionText').classList.remove('hidden');
-            document.getElementById('toggleAnswerBtn').classList.remove('hidden');
             gameState.activeModalClue = null;
+            renderClueModal();
         }
 
-        function toggleAnswerReveal() {
-            const container = document.getElementById('modalAnswerContainer');
-            const show = container.classList.contains('hidden');
-            container.classList.toggle('hidden', !show);
-            setAnswerButton(show);
-        }
-
-        function forceRevealAnswer() {
-            document.getElementById('modalAnswerContainer').classList.remove('hidden');
-            setAnswerButton(true);
+        function toggleClueVisibility(field) {
+            const clueState = gameState.activeModalClue;
+            if (!clueState || clueState.bettingPhase === 'placeBet') return;
+            clueState[field] = !clueState[field];
+            renderClueModal();
         }
 
         function resetCurrentGameScore() {
-            if (!confirm('Reset all scores and played clues?')) return;
+            if (confirm('Reset all scores and played clues?')) act('reset');
+        }
+
+        function performReset() {
             closeQuestionModal(true);
             saveStateSnapshot();
             gameState.playedClues = {};
