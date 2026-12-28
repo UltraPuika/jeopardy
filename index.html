@@ -732,6 +732,28 @@
             return dataPattern.test(value) ? value : '';
         }
 
+        // Question text that contains a direct image/audio link shows the media itself instead of the raw link.
+        function renderClueContent(textEl, mediaEl, clue, showMedia = true) {
+            renderRichText(textEl, clue?.question);
+            const media = { image: clue?.image, audio: clue?.audio };
+            const patterns = { image: /\.(?:png|jpe?g|gif|webp|avif)$/i, audio: /\.(?:mp3|wav|ogg|m4a|aac|flac)$/i };
+            textEl.querySelectorAll('a').forEach(link => {
+                const kind = Object.keys(patterns).find(k => !media[k] && patterns[k].test(new URL(link.href).pathname));
+                if (!kind) return;
+                media[kind] = link.href;
+                if (/^https?:/i.test(link.textContent.trim())) link.remove();
+                else link.replaceWith(link.textContent);
+            });
+            renderClueMedia(mediaEl, showMedia ? media : null);
+            return media;
+        }
+
+        function mediaUnavailable(text, source) {
+            const note = Object.assign(document.createElement('p'), { textContent: text, className: 'text-sm text-rose-300' });
+            if (/^https?:/i.test(source)) note.append(' ', makeLink(source, 'Open link'));
+            return note;
+        }
+
         function renderClueMedia(container, clue) {
             container.querySelectorAll('audio').forEach(audio => audio.pause());
             container.replaceChildren();
@@ -743,7 +765,7 @@
                 image.alt = 'Clue image';
                 image.className = 'block mx-auto max-w-full max-h-[40vh] object-contain rounded-lg';
                 image.addEventListener('error', () => {
-                    image.replaceWith(Object.assign(document.createElement('p'), { textContent: 'Image unavailable.', className: 'text-sm text-rose-300' }));
+                    image.replaceWith(mediaUnavailable('Image unavailable.', imageSource));
                 });
                 container.appendChild(image);
             }
@@ -755,7 +777,7 @@
                 audio.className = 'block w-full max-w-full mx-auto';
                 audio.setAttribute('aria-label', 'Clue audio');
                 audio.addEventListener('error', () => {
-                    audio.replaceWith(Object.assign(document.createElement('p'), { textContent: 'Audio unavailable.', className: 'text-sm text-rose-300' }));
+                    audio.replaceWith(mediaUnavailable('Audio unavailable.', audioSource));
                 });
                 container.appendChild(audio);
             }
@@ -848,6 +870,87 @@
         let gameState = createDefaultState();
         let historyStack = [];
 
+        // ==================== Uploaded media ====================
+        // localStorage only holds about 5 MB, so uploads live in IndexedDB and saved games refer to them as "media:<id>".
+        // Everything else (gameState, exports, links, cloud sync) keeps using the full data URLs.
+        const MEDIA_GRACE_MS = 24 * 60 * 60 * 1000;
+        const mediaById = new Map();
+        const mediaIds = new Map(); // data URL -> id
+        const unstorableMedia = new Set();
+        let mediaDb = null;
+        let mediaLoadFailed = false;
+        const mediaChannel = 'BroadcastChannel' in window ? new BroadcastChannel('jeopardy.media') : null;
+
+        function rememberMedia({ id, data }) {
+            mediaById.set(id, data);
+            mediaIds.set(data, id);
+        }
+        // Other open tabs save the same library, so they need to know new uploads too.
+        if (mediaChannel) mediaChannel.onmessage = e => rememberMedia(e.data);
+
+        function openMediaStore() {
+            return new Promise(resolve => {
+                const fail = () => {
+                    mediaLoadFailed = [STORAGE_KEY, LIBRARY_KEY].some(key => localStorage.getItem(key)?.includes('"media:'));
+                    if (mediaLoadFailed) toast('Uploaded images and sounds could not be loaded. Refresh the page before editing.', 'error');
+                    resolve();
+                };
+                let request;
+                try { request = indexedDB.open('jeopardy.media', 1); } catch { fail(); return; }
+                request.onupgradeneeded = () => request.result.createObjectStore('media', { keyPath: 'id' });
+                request.onerror = fail;
+                request.onsuccess = () => {
+                    const all = request.result.transaction('media').objectStore('media').getAll();
+                    all.onerror = fail;
+                    all.onsuccess = () => {
+                        mediaDb = request.result;
+                        const saved = [STORAGE_KEY, LIBRARY_KEY].map(key => localStorage.getItem(key) || '').join();
+                        const isUnused = m => !saved.includes(`"media:${m.id}"`) && Date.now() - m.addedAt > MEDIA_GRACE_MS;
+                        all.result.filter(m => !isUnused(m)).forEach(rememberMedia);
+                        const unused = all.result.filter(isUnused);
+                        if (unused.length) {
+                            const store = mediaDb.transaction('media', 'readwrite').objectStore('media');
+                            unused.forEach(m => store.delete(m.id));
+                        }
+                        resolve();
+                    };
+                };
+            });
+        }
+
+        function storeMedia(data) {
+            if (mediaIds.has(data)) return mediaIds.get(data);
+            const id = uid('m');
+            rememberMedia({ id, data });
+            const fail = () => {
+                mediaIds.delete(data);
+                unstorableMedia.add(data); // the next save keeps it inline instead
+                scheduleSave();
+            };
+            try {
+                const tx = mediaDb.transaction('media', 'readwrite');
+                tx.objectStore('media').put({ id, data, addedAt: Date.now() });
+                tx.onabort = fail;
+                mediaChannel?.postMessage({ id, data });
+            } catch {
+                fail();
+            }
+            return id;
+        }
+
+        const isMediaKey = key => key === 'image' || key === 'audio';
+
+        function packGame(value) {
+            return JSON.stringify(value, (key, v) =>
+                mediaDb && isMediaKey(key) && typeof v === 'string' && v.startsWith('data:') && !unstorableMedia.has(v) ? `media:${storeMedia(v)}` : v);
+        }
+
+        // Unknown references are kept as they are, so saving never drops media that another tab added.
+        function unpackGame(json) {
+            return JSON.parse(json, (key, v) =>
+                isMediaKey(key) && typeof v === 'string' && v.startsWith('media:') ? mediaById.get(v.slice(6)) ?? v : v);
+        }
+
         // ==================== Persistence ====================
         let saveTimer = null;
 
@@ -874,7 +977,7 @@
 
         function readLibrary() {
             try {
-                const lib = JSON.parse(localStorage.getItem(LIBRARY_KEY));
+                const lib = unpackGame(localStorage.getItem(LIBRARY_KEY));
                 return Array.isArray(lib) ? lib.filter(e => e && ID_RE.test(e.id) && e.setup) : [];
             } catch {
                 return [];
@@ -882,15 +985,16 @@
         }
 
         function writeLibrary(lib) {
-            localStorage.setItem(LIBRARY_KEY, JSON.stringify(lib));
+            localStorage.setItem(LIBRARY_KEY, packGame(lib));
         }
 
         function saveNow() {
             if (clientLink) return;
             clearTimeout(saveTimer);
+            if (mediaLoadFailed) { setSaveStatus(false); return; } // saving now would drop the media references
             try {
                 const { activeModalClue, ...persisted } = gameState;
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
+                localStorage.setItem(STORAGE_KEY, packGame(persisted));
 
                 const lib = readLibrary();
                 const setup = getSetup();
@@ -909,9 +1013,12 @@
             }
         }
 
+        let lastSaveOk = true;
+
         function setSaveStatus(ok) {
+            if (!ok && lastSaveOk && !mediaLoadFailed) toast('Could not save: browser storage is full. Use smaller files or links, or export this game.', 'error');
+            lastSaveOk = ok;
             const el = document.getElementById('saveStatus');
-            if (!el) return;
             el.innerHTML = ok
                 ? '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Saved'
                 : '<span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span> Not saved';
@@ -942,7 +1049,7 @@
         function loadSavedState() {
             try {
                 const raw = localStorage.getItem(STORAGE_KEY);
-                return raw ? normalizeState(JSON.parse(raw)) : null;
+                return raw ? normalizeState(unpackGame(raw)) : null;
             } catch {
                 return null;
             }
@@ -2137,10 +2244,9 @@
             if (overlay.contentKey !== contentKey) {
                 overlay.contentKey = contentKey;
                 const textEl = document.getElementById('playerClueText');
-                renderRichText(textEl, question?.question);
-                textEl.classList.toggle('md:text-6xl', !question?.image);
-                textEl.classList.toggle('md:text-4xl', !!question?.image);
-                renderClueMedia(document.getElementById('playerClueMedia'), question);
+                const { image } = renderClueContent(textEl, document.getElementById('playerClueMedia'), question);
+                textEl.classList.toggle('md:text-6xl', !image);
+                textEl.classList.toggle('md:text-4xl', !!image);
             }
             const answerEl = document.getElementById('playerClueAnswer');
             const answerAppeared = answer != null && answerEl.classList.contains('hidden');
@@ -2196,8 +2302,12 @@
             }
             renderStageCards();
             loadCloudConfig();
+            await openMediaStore();
             const saved = loadSavedState();
             if (saved) gameState = saved;
+            if (mediaDb && localStorage.getItem(LIBRARY_KEY)?.includes('"data:')) {
+                try { writeLibrary(readLibrary()); } catch { /* older inline uploads stay where they are */ }
+            }
             renderAll();
             renderCloudPanel();
             lucide.createIcons();
@@ -2446,8 +2556,8 @@
             const questionKey = `${openId}:${questionVisible}`;
             if (modal.dataset.questionKey !== questionKey) {
                 modal.dataset.questionKey = questionKey;
-                renderRichText(document.getElementById('modalQuestionText'), clue.question || FALLBACK_CLUE.question);
-                renderClueMedia(document.getElementById('modalQuestionMedia'), questionVisible ? clue : null);
+                renderClueContent(document.getElementById('modalQuestionText'), document.getElementById('modalQuestionMedia'),
+                    { ...clue, question: clue.question || FALLBACK_CLUE.question }, questionVisible);
             }
 
             document.getElementById('modalQuestionText').classList.toggle('hidden', !questionVisible);
@@ -3318,6 +3428,7 @@
                 toast('Use a valid HTTP(S) media URL or a supported image/audio file.', 'error');
                 return;
             }
+            if (mediaDb && normalized.startsWith('data:')) storeMedia(normalized); // start writing right away, before the delayed save
             updateClueField(catIdx, level, kind, normalized);
             const clue = gameState.gameData.categories[catIdx].clues.find(clue => clue.level === level);
             const input = document.getElementById(`media_${kind}_${catIdx}_${level}`);
