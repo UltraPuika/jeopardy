@@ -77,6 +77,7 @@
         body[data-role="player"] .host-only, body[data-role="display"] .host-only, body:not([data-live]) .live-only,
         body[data-waiting] main { display: none !important; }
         body[data-role="player"] .tile { pointer-events: none; }
+        @media (max-width: 767px) { body[data-role="remote"] > header { position: static; } }
         ::-webkit-scrollbar { width: 10px; height: 10px; }
         ::-webkit-scrollbar-track { background: transparent; }
         ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .12); border-radius: 9999px; border: 2px solid transparent; background-clip: padding-box; }
@@ -98,11 +99,11 @@
                 </div>
             </div>
 
-            <nav class="owner-only host-only flex p-1 rounded-xl bg-white/5 ring-1 ring-white/10">
+            <nav class="host-only flex p-1 rounded-xl bg-white/5 ring-1 ring-white/10">
                 <button id="navBoardBtn" onclick="switchTab('board')" class="tab tab-active">
                     <i data-lucide="layout-grid" class="w-4 h-4"></i><span>Board</span>
                 </button>
-                <button id="navEditorBtn" onclick="switchTab('editor')" class="tab">
+                <button id="navEditorBtn" onclick="switchTab('editor')" class="owner-only tab">
                     <i data-lucide="pencil-line" class="w-4 h-4"></i><span>Games & Editor</span>
                 </button>
                 <button id="navRulesBtn" onclick="switchTab('rules')" class="tab">
@@ -126,7 +127,10 @@
         <div class="live-only host-only border-t border-amber-400/30 bg-amber-400/10 text-amber-200 text-xs">
             <div class="max-w-7xl mx-auto px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
                 <span><strong class="uppercase tracking-wider">Host screen</strong> · Questions and answers are visible here. Don't show it to players.</span>
-                <span id="liveStripStatus" class="tabular-nums"></span>
+                <span class="flex items-center gap-3">
+                    <span id="liveStripStatus" class="tabular-nums"></span>
+                    <button onclick="stopHosting()" class="btn btn-ghost py-1.5"><i data-lucide="log-out" class="w-3.5 h-3.5"></i> Stop hosting</button>
+                </span>
             </div>
         </div>
         <div id="clientStatus" role="status" class="hidden border-t border-white/10 bg-slate-900 text-slate-200 text-sm text-center px-4 py-2"></div>
@@ -314,7 +318,7 @@
                     <h2 class="text-lg font-bold flex items-center gap-2">
                         <i data-lucide="users" class="w-5 h-5 text-amber-400"></i> Teams
                     </h2>
-                    <button onclick="addNewTeam()" class="btn btn-gold"><i data-lucide="plus" class="w-4 h-4"></i> Add team</button>
+                    <button onclick="changeSettings('addTeam')" class="btn btn-gold"><i data-lucide="plus" class="w-4 h-4"></i> Add team</button>
                 </div>
                 <div id="teamsList" class="grid gap-2"></div>
             </div>
@@ -488,6 +492,17 @@
                 <p class="text-xs text-slate-400">Keep this page open: it runs the game for every device.</p>
                 <button onclick="stopLive()" class="btn btn-danger">End live game</button>
             </div>
+        </div>
+    </dialog>
+
+    <!-- Extra host device: leave or end the game -->
+    <dialog id="leaveDialog" aria-labelledby="leaveDialogTitle" class="m-auto w-[calc(100%-1.5rem)] max-w-md rounded-2xl bg-slate-900 text-white ring-1 ring-white/10 p-5 md:p-6 backdrop:bg-slate-950/80">
+        <h2 id="leaveDialogTitle" class="text-lg font-bold">Stop hosting?</h2>
+        <p class="mt-2 mb-5 text-sm text-slate-300">If only this device stops, the game stays open and you can scan the QR code on the main screen to host again.</p>
+        <div class="grid gap-2">
+            <button onclick="leaveHosting()" class="btn btn-gold py-3 text-sm">Stop hosting on this device</button>
+            <button onclick="leaveHosting(true)" class="btn btn-danger py-3 text-sm">End live game for everyone</button>
+            <button onclick="document.getElementById('leaveDialog').close()" class="btn btn-ghost py-3 text-sm">Keep hosting</button>
         </div>
     </dialog>
 
@@ -1588,6 +1603,44 @@
             sendTo(live.conn, { t: 'cmd', rev: live.rev, name, args });
         }
 
+        // ---- Settings: like host actions, but absolute values that never go stale, so they skip the one-at-a-time queue ----
+        const SETTINGS_ACTIONS = {
+            betting: settings => applyBettingSettings(settings),
+            stageRules: settings => applyStageRuleSettings(settings),
+            baseScale: preset => applyBaseScale(preset),
+            defaultRules: () => applyDefaultRules(),
+            teamProp: (teamId, prop, value) => updateTeamProp(teamId, prop, value),
+            addTeam: () => addNewTeam(),
+            removeTeam: teamId => removeTeam(teamId)
+        };
+
+        function changeSettings(name, ...args) {
+            if (isPlayerScreen) return false;
+            if (!clientLink) {
+                SETTINGS_ACTIONS[name](...args);
+                return true;
+            }
+            if (!live.conn?.open || !live.gameData) {
+                toast('Not connected to the game yet.', 'error');
+                return false;
+            }
+            sendTo(live.conn, { t: 'settings', name, args });
+            return true;
+        }
+
+        function runRemoteSettings(client, { name, args }) {
+            try {
+                if (Object.hasOwn(SETTINGS_ACTIONS, name) && Array.isArray(args)) {
+                    SETTINGS_ACTIONS[name](...args);
+                    syncRulesInputsFromState();
+                    renderTeams();
+                }
+            } finally {
+                flushLive();
+                sendTo(client.conn, { t: 'settings-ack' });
+            }
+        }
+
         // ---- Owner page ----
         function startLive(session) {
             if (clientLink || live.status !== 'off') return;
@@ -1634,7 +1687,10 @@
         }
 
         function stopLive() {
-            if (!confirm('End the live game? All connected screens will be disconnected. Scores stay saved here.')) return;
+            if (confirm('End the live game? All connected screens will be disconnected. Scores stay saved here.')) endLive();
+        }
+
+        function endLive() {
             live.clients.forEach(client => sendTo(client.conn, { t: 'ended' }));
             const peer = live.peer;
             setTimeout(() => peer?.destroy(), 500); // let the goodbye message go out first
@@ -1737,6 +1793,12 @@
                 runRemoteCommand(client, msg);
             } else if (msg?.t === 'draft' && client.role === 'remote') {
                 setDraftBet(msg);
+            } else if (msg?.t === 'settings' && client.role === 'remote') {
+                runRemoteSettings(client, msg);
+            } else if (msg?.t === 'end' && client.role === 'remote') {
+                endLive();
+            } else if (msg?.t === 'bye') {
+                dropClient(client);
             }
         }
 
@@ -1978,6 +2040,7 @@
                     gameState = { ...normalizeState(msg.data), gameData: live.gameData };
                     gameState.activeModalClue = reviveClue(msg.data.clue);
                     renderConnectedGame();
+                    renderConnectedSettings();
                     renderClueModal();
                     break;
                 case 'content':
@@ -1991,6 +2054,10 @@
                 case 'ack':
                     live.pending = false;
                     if (msg.stale) toast('The game just changed on another device. Check the screen and try again.');
+                    break;
+                case 'settings-ack':
+                    live.settingsKey = null; // redraw even if nothing changed, so a rejected value doesn't stay in the form
+                    renderConnectedSettings();
                     break;
                 case 'denied':
                     disconnectFromHost('This host link is not valid. Ask for a new one.');
@@ -2008,6 +2075,39 @@
             renderBoard();
             updateHeaderTitle();
             updateUndoButtonState();
+        }
+
+        // Redraws the settings tab on an extra host device without losing focus or a half-typed value.
+        function renderConnectedSettings() {
+            const { teams, baseLevelValues, endGameStageEnabled, endGameFFAPointMode, stageRules } = gameState;
+            const key = JSON.stringify([teams, baseLevelValues, endGameStageEnabled, endGameFFAPointMode, stageRules, normalizeBettingSettings(gameState), lvlCount()]);
+            if (live.settingsKey === key) return;
+            live.settingsKey = key;
+
+            const fields = () => [...document.querySelectorAll('#viewRules input, #viewRules select')];
+            const index = fields().indexOf(document.activeElement);
+            const typed = index >= 0 && live.typingField === document.activeElement ? document.activeElement.value : null;
+            syncRulesInputsFromState();
+            renderTeams();
+            const field = fields()[index];
+            if (!field) return;
+            field.focus({ preventScroll: true });
+            if (typed !== null) {
+                field.value = typed;
+                live.typingField = field;
+            }
+        }
+
+        function stopHosting() {
+            if (!clientLink) openLiveDialog();
+            else if (live.conn?.open) document.getElementById('leaveDialog').showModal();
+            else leaveHosting();
+        }
+
+        function leaveHosting(endForEveryone = false) {
+            sendTo(live.conn, { t: endForEveryone ? 'end' : 'bye' });
+            // Let the message go out, then open the normal app; this also removes the private host link from the address bar.
+            setTimeout(() => location.replace(location.href.split('#')[0]), 300);
         }
 
         function reviveClue(data) {
@@ -2083,6 +2183,12 @@
             document.addEventListener('visibilitychange', keepScreenAwake);
             if (clientLink) {
                 window.addEventListener('hashchange', () => location.reload());
+                if (!isPlayerScreen) {
+                    renderStageCards();
+                    const rules = document.getElementById('viewRules');
+                    rules.addEventListener('input', e => { live.typingField = e.target; });
+                    rules.addEventListener('change', () => { live.typingField = null; });
+                }
                 lucide.createIcons();
                 keepScreenAwake();
                 connectToHost();
@@ -2983,14 +3089,21 @@
                 toast('Finish the current clue before changing scoring modes.');
                 return;
             }
-            const updateStartingBalances = !hasProgress() && !gameState.activeModalClue;
-            Object.assign(gameState, normalizeBettingSettings({
+            changeSettings('betting', {
                 bettingModeEnabled: enabled,
                 bettingStartMoney: document.getElementById('bettingStartMoney').value,
                 bettingBaseReward: document.getElementById('bettingBaseReward').value,
                 bettingMaxBet: document.getElementById('bettingMaxBet').value,
                 bettingStealPercent: document.getElementById('bettingStealPercent').value
-            }));
+            });
+        }
+
+        function applyBettingSettings(input) {
+            const settings = normalizeBettingSettings(input);
+            const enabled = settings.bettingModeEnabled;
+            if (gameState.activeModalClue && enabled !== gameState.bettingModeEnabled) return;
+            const updateStartingBalances = !hasProgress() && !gameState.activeModalClue;
+            Object.assign(gameState, settings);
             if (updateStartingBalances) gameState.teams.forEach(team => team.score = enabled ? gameState.bettingStartMoney : 0);
             if (enabled) gameState.teams.forEach(team => team.score = Math.max(0, team.score));
             syncRulesInputsFromState();
@@ -2998,42 +3111,51 @@
             renderTeams();
             renderBoard();
             renderEditor();
-            if (gameState.activeModalClue?.bettingPhase === 'placeBet') updateBettingModalUI();
+            if (gameState.activeModalClue?.bettingPhase === 'placeBet') renderClueModal();
             scheduleSave();
         }
 
         function updateStageRuleSettings() {
-            if (gameState.bettingModeEnabled) return;
+            const baseLevelValues = { ...gameState.baseLevelValues };
             for (let lvl = 1; lvl <= lvlCount(); lvl++) {
                 const input = document.getElementById(`baseLvlVal_${lvl}`);
-                if (input) {
-                    const n = parseInt(input.value, 10);
-                    gameState.baseLevelValues[lvl] = Number.isFinite(n) ? n : lvl * 2;
-                }
+                if (input) baseLevelValues[lvl] = input.value;
             }
-
-            gameState.endGameStageEnabled = document.getElementById('endGameStage_enabled').checked;
-            gameState.endGameFFAPointMode = document.getElementById('endGameFFA_pointMode').value;
-
+            const stageRules = {};
             [1, 2, 3, 4].forEach(s => {
-                gameState.stageRules[s] = {
+                const outcome = kind => ({
+                    type: document.getElementById(`stage${s}_${kind}_type`).value,
+                    val: parseFloat(document.getElementById(`stage${s}_${kind}_val`).value) || 0
+                });
+                stageRules[s] = {
                     enabled: document.getElementById(`stage${s}_enabled`).checked,
-                    correct: {
-                        type: document.getElementById(`stage${s}_correct_type`).value,
-                        val: parseFloat(document.getElementById(`stage${s}_correct_val`).value) || 0
-                    },
-                    wrong: {
-                        type: document.getElementById(`stage${s}_wrong_type`).value,
-                        val: parseFloat(document.getElementById(`stage${s}_wrong_val`).value) || 0
-                    }
+                    correct: outcome('correct'),
+                    wrong: outcome('wrong')
                 };
             });
+            changeSettings('stageRules', {
+                baseLevelValues,
+                stageRules,
+                endGameStageEnabled: document.getElementById('endGameStage_enabled').checked,
+                endGameFFAPointMode: document.getElementById('endGameFFA_pointMode').value
+            });
+        }
 
+        function applyStageRuleSettings(settings) {
+            if (gameState.bettingModeEnabled) return;
+            gameState.baseLevelValues = normalizeBaseLevels(settings?.baseLevelValues);
+            gameState.stageRules = normalizeRules(settings?.stageRules);
+            gameState.endGameStageEnabled = settings?.endGameStageEnabled !== false;
+            gameState.endGameFFAPointMode = settings?.endGameFFAPointMode === 'stage4Flat' ? 'stage4Flat' : 'stageProgression';
             renderBoard();
             renderEditor();
         }
 
         function setBaseScalePreset(presetType) {
+            changeSettings('baseScale', presetType);
+        }
+
+        function applyBaseScale(presetType) {
             for (let lvl = 1; lvl <= 8; lvl++) {
                 gameState.baseLevelValues[lvl] = presetType === 'hundreds' ? lvl * 200 : lvl * 2;
             }
@@ -3043,11 +3165,14 @@
         }
 
         function applyDefaultRulesPreset() {
+            if (changeSettings('defaultRules')) toast('Standard rules loaded.', 'success');
+        }
+
+        function applyDefaultRules() {
             gameState.endGameStageEnabled = true;
             gameState.endGameFFAPointMode = 'stageProgression';
             gameState.stageRules = defaultStageRules();
-            setBaseScalePreset('double');
-            toast('Standard rules loaded.', 'success');
+            applyBaseScale('double');
         }
 
         // ==================== Editor ====================
@@ -3292,10 +3417,15 @@
                 const [colorInput, nameInput] = row.querySelectorAll('input');
                 colorInput.value = team.color;
                 nameInput.value = team.name;
-                colorInput.oninput = () => updateTeamProp(team.id, 'color', colorInput.value);
-                nameInput.oninput = () => updateTeamProp(team.id, 'name', nameInput.value);
+                // Extra host devices send a finished edit; the owner page updates while typing.
+                const editEvent = clientLink ? 'onchange' : 'oninput';
+                colorInput[editEvent] = () => changeSettings('teamProp', team.id, 'color', colorInput.value);
+                nameInput[editEvent] = () => changeSettings('teamProp', team.id, 'name', nameInput.value);
                 const removeBtn = row.querySelector('button');
-                if (removeBtn) removeBtn.onclick = () => removeTeam(team.id);
+                if (removeBtn) removeBtn.onclick = () => {
+                    if (gameState.activeModalClue) toast('Finish the current clue before removing a team.');
+                    else changeSettings('removeTeam', team.id);
+                };
 
                 container.appendChild(row);
             });
@@ -3306,8 +3436,9 @@
         function updateTeamProp(teamId, prop, value) {
             const team = gameState.teams.find(t => t.id === teamId);
             if (!team) return;
-            if (prop === 'color' && !COLOR_RE.test(value)) return;
-            team[prop] = value;
+            if (prop === 'color' && COLOR_RE.test(value)) team.color = value;
+            else if (prop === 'name' && typeof value === 'string') team.name = value.slice(0, 60);
+            else return;
             renderScoreboard();
         }
 
@@ -3324,7 +3455,7 @@
         }
 
         function removeTeam(teamId) {
-            if (gameState.teams.length <= 1) return;
+            if (gameState.teams.length <= 1 || gameState.activeModalClue || !gameState.teams.some(t => t.id === teamId)) return;
             saveStateSnapshot();
             gameState.teams = gameState.teams.filter(t => t.id !== teamId);
             if (gameState.currentTurnTeamId === teamId) gameState.currentTurnTeamId = gameState.teams[0].id;
