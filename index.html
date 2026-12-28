@@ -512,6 +512,8 @@
         </div>
     </dialog>
 
+    <button id="soundUnlock" type="button" class="hidden fixed top-4 right-4 z-[55] btn btn-gold px-5 py-3 text-base"><i data-lucide="volume-2" class="w-5 h-5"></i> <span></span></button>
+
     <div id="toastHost" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-[60] flex flex-col items-center gap-2 pointer-events-none"></div>
 
     <script>
@@ -916,7 +918,7 @@
                 paused: 'Plays on the player screen, not on this device.',
                 loading: 'Starting on the player screen…',
                 playing: 'Playing on the player screen.',
-                blocked: 'The browser blocked the sound. Press Play once on the player screen, then you can control it from here.',
+                blocked: 'Click once anywhere on the player screen. Its browser blocks sound until then.',
                 error: 'The player screen could not play this sound.',
                 none: 'No player screen is connected.'
             };
@@ -924,6 +926,7 @@
                 ? '<i data-lucide="pause" class="w-4 h-4"></i> Pause for players'
                 : '<i data-lucide="play" class="w-4 h-4"></i> Play for players';
             box.querySelectorAll('button').forEach(button => { button.disabled = !clueState.questionShown; });
+            box.querySelector('[data-sound="status"]').classList.toggle('text-amber-300', ['blocked', 'error', 'none'].includes(live.soundStatus));
             box.querySelector('[data-sound="status"]').textContent = clueState.questionShown ? messages[live.soundStatus]
                 : clueState.bettingPhase === 'placeBet' ? 'You can play the sound after the bet is locked.' : 'Show the question to players to play the sound.';
             lucide.createIcons();
@@ -1794,7 +1797,8 @@
         }
 
         // ==================== Live sessions ====================
-        // The page that goes live owns the game; every other device connects to it peer-to-peer.
+        // The page that goes live owns the game; every other device connects to it directly (WebRTC), or through an
+        // encrypted public relay when their networks don't allow a direct connection, e.g. on mobile data.
         // By default that page stays the player screen and hosting happens on a phone (live.display = 'player').
         // Player screens only ever receive buildPlayerView() / buildPlayerContent(), so hidden clues never leave the host.
         // Extra host devices prove themselves with the session key and send commands that the owner runs.
@@ -1802,8 +1806,13 @@
         const PEER_PREFIX = 'jeopardy-studio-';
         const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
         const RETRY_MS = 2500, PING_MS = 4000, TIMEOUT_MS = 15000;
+        const LIVE_PROTOCOL = 2; // raise when messages change, so devices with an old page are told to refresh
+        const PEER_OPTIONS = { config: { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] } };
+        const DIRECT_HEAD_START_MS = 4000;
+        const UPLOADED_SOUND = 'https://uploaded-sound.invalid/'; // hosts only control sound, so they get this instead of the file
         const LIVE_LIBS = {
             peer: ['https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js', 'sha384-nlUQ8ZqCbvStErob+biJNzSgltf6urV3VGqhfIfzhmg9RXmpeRm76ELw0pYnKlTR'],
+            mqtt: ['https://unpkg.com/mqtt@5.10.4/dist/mqtt.min.js', 'sha384-Bi12oAdYr14AFkifhhBlMiJVpDvueq9uEXPV1B+vtGzvngGIdSIi/k4kDG+YDnyY'],
             qr: ['https://unpkg.com/qrcode-generator@1.4.4/qrcode.js', 'sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k']
         };
 
@@ -1819,11 +1828,11 @@
             status: 'off', // owner page: 'off' | 'connecting' | 'online'
             display: 'player', // what the owner page shows while live: 'player' | 'host'
             code: null, key: null, error: '',
-            peer: null, retryTimer: null, syncTimer: null, pingTimer: null,
+            peer: null, peerOnline: false, relay: null, retryTimer: null, syncTimer: null, pingTimer: null,
             clients: new Set(), sent: {}, rev: 0,
             soundStatus: 'paused', soundSources: new Map(), // what the player screens are doing with the clue's sound
             // connected devices only
-            conn: null, lastSeen: 0, pending: false, canUndo: false, gameData: null, content: null
+            conn: null, via: null, attempt: null, lastSeen: 0, pending: false, canUndo: false, gameData: null, clueImage: null, content: null
         };
 
         const isHostScreen = () => clientLink ? !isPlayerScreen : live.status !== 'off' && live.display === 'host';
@@ -1859,6 +1868,216 @@
 
         function sendTo(conn, message) {
             if (conn?.open) conn.send(typeof message === 'string' ? message : JSON.stringify(message));
+        }
+
+        // ---- Encrypted relay ----
+        // A public MQTT broker passes messages on when two devices can't reach each other. It only sees AES-GCM ciphertext:
+        // host traffic uses the private key from the host link, player traffic a key derived from the game code.
+        const RELAY_URL = 'wss://broker.hivemq.com:8884/mqtt';
+        const RELAY_CHUNK = 48 * 1024;
+        const toBytes = text => new TextEncoder().encode(text);
+        const randomBytes = n => crypto.getRandomValues(new Uint8Array(n));
+
+        function joinBytes(...parts) {
+            const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+            let offset = 0;
+            parts.forEach(part => { out.set(part, offset); offset += part.length; });
+            return out;
+        }
+
+        async function relaySecrets(code, hostKey) {
+            const digest = async text => new Uint8Array(await crypto.subtle.digest('SHA-256', toBytes(text)));
+            const aesKey = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+            const codeKey = await crypto.subtle.importKey('raw', toBytes(code), 'PBKDF2', false, ['deriveBits']);
+            const playerBits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: toBytes('jeopardy-studio-player'), iterations: 200000 }, codeKey, 256);
+            return {
+                topic: `jeopardy-studio/${toB64Url((await digest(`jeopardy-topic:${code}`)).subarray(0, 16))}`,
+                keys: { player: await aesKey(playerBits), remote: hostKey ? await aesKey(await digest(`jeopardy-host:${hostKey}`)) : null }
+            };
+        }
+
+        async function seal(key, context, bytes) {
+            const iv = randomBytes(12);
+            const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: toBytes(context) }, key, bytes);
+            return joinBytes(iv, new Uint8Array(data));
+        }
+
+        async function unseal(key, context, bytes) {
+            try {
+                const params = { name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: toBytes(context) };
+                return new Uint8Array(await crypto.subtle.decrypt(params, key, bytes.slice(12)));
+            } catch {
+                return null; // not from a device that knows the key
+            }
+        }
+
+        // Same small interface as a PeerJS connection. Frames are numbered and tied to one session, so lost,
+        // reordered or replayed frames are noticed; after a loss the connection closes and the device resyncs.
+        class RelayConn {
+            constructor({ key, session, sends, receives, publish }) {
+                Object.assign(this, { key, session, sends, receives, publish });
+                this.open = true;
+                this.handlers = {};
+                this.outSeq = this.inSeq = 0;
+                this.outbox = this.inbox = Promise.resolve();
+                this.parts = [];
+            }
+            on(name, handler) { (this.handlers[name] ??= []).push(handler); }
+            emit(name, value) { (this.handlers[name] || []).forEach(handler => handler(value)); }
+            send(text) {
+                const bytes = toBytes(text);
+                for (let i = 0; i < bytes.length; i += RELAY_CHUNK) {
+                    this.push(i + RELAY_CHUNK >= bytes.length ? 1 : 0, bytes.subarray(i, i + RELAY_CHUNK));
+                }
+            }
+            push(flag, bytes) { // 0 = more follows, 1 = end of message, 2 = closing
+                const seq = this.outSeq++;
+                this.outbox = this.outbox.then(async () => {
+                    const sealed = await seal(this.key, `${this.session}:${this.sends}:${seq}`, joinBytes([flag], bytes));
+                    this.publish(joinBytes(new Uint8Array(new Uint32Array([seq]).buffer), sealed));
+                }).catch(() => {});
+            }
+            receive(frame) {
+                this.inbox = this.inbox.then(async () => {
+                    if (!this.open || frame.length < 5) return;
+                    const seq = new Uint32Array(frame.slice(0, 4).buffer)[0];
+                    if (seq < this.inSeq) return;
+                    const plain = await unseal(this.key, `${this.session}:${this.receives}:${seq}`, frame.slice(4));
+                    if (!plain || !this.open) return;
+                    if (seq !== this.inSeq || plain[0] === 2) { this.close(); return; }
+                    this.inSeq++;
+                    this.parts.push(plain.subarray(1));
+                    if (plain[0] !== 1) return;
+                    const text = new TextDecoder().decode(joinBytes(...this.parts));
+                    this.parts = [];
+                    this.emit('data', text);
+                }).catch(err => console.warn('Relay message failed', err));
+            }
+            close() {
+                if (!this.open) return;
+                this.push(2, new Uint8Array());
+                this.open = false;
+                this.emit('close');
+            }
+        }
+
+        function connectRelay(reconnectPeriod) {
+            return mqtt.connect(RELAY_URL, { clean: true, connectTimeout: 10000, keepalive: 30, reconnectPeriod });
+        }
+
+        const relayAvailable = () => !!crypto.subtle && 'WebSocket' in window;
+        const copyBytes = payload => new Uint8Array(payload); // detach from the MQTT library's buffer
+
+        async function openOwnerRelay() {
+            if (live.relay || live.status === 'off' || !relayAvailable()) return;
+            const relay = live.relay = { client: null, online: false, conns: new Map() };
+            let secrets;
+            try {
+                await loadLiveLib('mqtt');
+                secrets = await relaySecrets(live.code, live.key);
+            } catch {
+                if (live.relay !== relay) return;
+                live.relay = null;
+                setTimeout(openOwnerRelay, 10000);
+                return;
+            }
+            if (live.relay !== relay) return;
+            const { topic, keys } = secrets;
+            const client = relay.client = connectRelay(4000);
+            const joinTopic = `${topic}/join`, upTopic = `${topic}/up/`;
+
+            client.on('connect', () => client.subscribe([joinTopic, `${upTopic}+`], async err => {
+                if (err || live.relay !== relay) return;
+                relay.online = true;
+                updateLiveStatus();
+                // Devices still attached to an earlier run of this page reconnect right away.
+                client.publish(`${topic}/boot`, await seal(keys.player, 'boot', randomBytes(8)));
+            }));
+            client.on('close', () => {
+                relay.online = false;
+                [...relay.conns.values()].forEach(conn => conn.close());
+                updateLiveStatus();
+            });
+            client.on('error', () => {}); // the library reconnects by itself
+            client.on('message', async (name, payload) => {
+                const bytes = copyBytes(payload);
+                if (name !== joinTopic) {
+                    relay.conns.get(name.slice(upTopic.length))?.receive(bytes);
+                    return;
+                }
+                const role = bytes[0] === 1 ? 'remote' : 'player';
+                const id = new TextDecoder().decode(bytes.subarray(1, 23));
+                if (!/^[\w-]{22}$/.test(id) || !await unseal(keys[role], `join:${id}`, bytes.slice(23))) return;
+                let conn = relay.conns.get(id);
+                if (!conn) {
+                    if (live.relay !== relay || live.clients.size >= 60) return;
+                    conn = new RelayConn({
+                        key: keys[role], session: toB64Url(randomBytes(16)), sends: 'down', receives: 'up',
+                        publish: frame => client.publish(`${topic}/down/${id}`, joinBytes([1], frame))
+                    });
+                    relay.conns.set(id, conn);
+                    conn.on('close', () => relay.conns.delete(id));
+                    acceptClient(conn);
+                }
+                client.publish(`${topic}/down/${id}`, joinBytes([0], await seal(keys[role], `welcome:${id}`, toBytes(conn.session))));
+            });
+        }
+
+        function openClientRelay(onOpen, onFail) {
+            const relay = { client: null, conn: null, closed: false };
+            let joinTimer = null;
+            const fail = () => {
+                clearInterval(joinTimer);
+                if (!relay.closed && !relay.conn) onFail();
+                relay.close();
+            };
+            relay.close = () => {
+                if (relay.closed) return;
+                relay.closed = true;
+                clearInterval(joinTimer);
+                relay.conn?.close();
+                setTimeout(() => relay.client?.end(true), 300); // let the closing message go out first
+            };
+            (async () => {
+                if (!relayAvailable()) throw new Error('Relay not supported');
+                await loadLiveLib('mqtt');
+                const { topic, keys } = await relaySecrets(clientLink.code, clientLink.key);
+                if (relay.closed) return;
+                const key = keys[clientLink.role];
+                const id = toB64Url(randomBytes(16));
+                const client = relay.client = connectRelay(0);
+                const downTopic = `${topic}/down/${id}`;
+                client.on('connect', () => client.subscribe([downTopic, `${topic}/boot`], err => {
+                    if (err) { fail(); return; }
+                    let tries = 0;
+                    const join = async () => {
+                        if (tries++ >= 4) { fail(); return; }
+                        client.publish(`${topic}/join`, joinBytes([clientLink.role === 'remote' ? 1 : 0], toBytes(id), await seal(key, `join:${id}`, randomBytes(8))));
+                    };
+                    join();
+                    joinTimer = setInterval(join, 2000);
+                }));
+                client.on('message', async (name, payload) => {
+                    const bytes = copyBytes(payload);
+                    if (name !== downTopic) {
+                        if (relay.conn && await unseal(keys.player, 'boot', bytes)) relay.conn.close();
+                    } else if (bytes[0] === 1) {
+                        relay.conn?.receive(bytes.slice(1));
+                    } else if (!relay.conn) {
+                        const session = await unseal(key, `welcome:${id}`, bytes.slice(1));
+                        if (!session || relay.conn || relay.closed) return;
+                        clearInterval(joinTimer);
+                        relay.conn = new RelayConn({
+                            key, session: new TextDecoder().decode(session), sends: 'up', receives: 'down',
+                            publish: frame => client.publish(`${topic}/up/${id}`, frame)
+                        });
+                        onOpen(relay.conn);
+                    }
+                });
+                client.on('error', fail);
+                client.on('close', () => (relay.conn ? relay.conn.close() : fail()));
+            })().catch(fail);
+            return relay;
         }
 
         // ---- Host actions: run here, or forwarded to the owner page from an extra host device ----
@@ -1959,9 +2178,28 @@
             else if (!players.length) publishSoundStatus('none');
         }
 
+        // Browsers block sound on a page nobody has clicked yet, e.g. a player screen that was just refreshed.
+        const soundAllowed = () => live.clicked || navigator.userActivation?.hasBeenActive === true;
+
+        function updateSoundUnlock() {
+            const button = document.getElementById('soundUnlock');
+            button.classList.toggle('hidden', !(isPlayerScreen || isPlayerDisplay()) || (soundAllowed() && !live.soundBlocked));
+            button.querySelector('span').textContent = live.soundBlocked ? 'Click to play the sound' : 'Click once to turn on sound';
+        }
+
+        ['click', 'keydown'].forEach(name => document.addEventListener(name, e => {
+            const waiting = live.soundBlocked;
+            live.clicked = true;
+            live.soundBlocked = false;
+            updateSoundUnlock();
+            if (waiting && !e.target.closest?.('#playerClueMedia')) applySound('play');
+        }, true));
+
         function applySound(action) {
             const media = document.getElementById('playerClueMedia');
-            media.querySelector('.yt-clip')?.control(action);
+            const clip = media.querySelector('.yt-clip');
+            if (clip && action !== 'pause' && !soundAllowed()) reportSound('blocked');
+            else clip?.control(action);
             const audio = media.querySelector('audio');
             if (!audio) return;
             if (action === 'pause') { audio.pause(); return; }
@@ -1971,7 +2209,10 @@
         }
 
         function reportSound(status) {
-            if (status === 'blocked') toast('Press Play once on this screen to allow sound.');
+            if (status === 'blocked' || status === 'playing') {
+                live.soundBlocked = status === 'blocked';
+                updateSoundUnlock();
+            }
             if (isPlayerScreen) sendTo(live.conn, { t: 'sound-status', status });
             else if (!clientLink) updateSoundStatus('owner', status);
         }
@@ -1998,9 +2239,8 @@
         // ---- Owner page ----
         function startLive(session) {
             if (clientLink || live.status !== 'off') return;
-            const random = n => crypto.getRandomValues(new Uint8Array(n));
-            live.code = session?.code || Array.from(random(6), b => CODE_CHARS[b % CODE_CHARS.length]).join('');
-            live.key = session?.key || toB64Url(random(16));
+            live.code = session?.code || Array.from(randomBytes(6), b => CODE_CHARS[b % CODE_CHARS.length]).join('');
+            live.key = session?.key || toB64Url(randomBytes(16));
             live.display = session?.display === 'host' ? 'host' : 'player';
             live.status = 'connecting';
             live.error = '';
@@ -2046,16 +2286,25 @@
 
         function endLive() {
             live.clients.forEach(client => sendTo(client.conn, { t: 'ended' }));
-            const peer = live.peer;
-            setTimeout(() => peer?.destroy(), 500); // let the goodbye message go out first
+            const { peer, relay } = live;
+            setTimeout(() => { // let the goodbye message go out first
+                peer?.destroy();
+                relay?.client?.end(true);
+            }, 500);
             clearTimeout(live.retryTimer);
             clearInterval(live.pingTimer);
-            Object.assign(live, { status: 'off', code: null, key: null, peer: null, retryTimer: null });
+            Object.assign(live, { status: 'off', code: null, key: null, peer: null, peerOnline: false, relay: null, retryTimer: null });
             live.clients.clear();
             sessionStorage.removeItem(LIVE_SESSION_KEY);
             wakeLock?.release().catch(() => {});
             updateLiveUI();
             renderClueModal();
+        }
+
+        function updateLiveStatus() {
+            if (live.status === 'off') return;
+            live.status = live.peerOnline || live.relay?.online ? 'online' : 'connecting';
+            updateLiveUI();
         }
 
         async function openOwnerPeer() {
@@ -2066,15 +2315,16 @@
                 if (live.code !== code) return;
                 live.error = 'Could not load the connection library. Check your internet connection.';
                 updateLiveUI();
-                live.retryTimer = setTimeout(openOwnerPeer, RETRY_MS);
+                openOwnerRelay();
+                live.retryTimer = setTimeout(() => { live.retryTimer = null; openOwnerPeer(); }, RETRY_MS);
                 return;
             }
             if (live.code !== code) return;
-            const peer = live.peer = new Peer(PEER_PREFIX + code);
+            const peer = live.peer = new Peer(PEER_PREFIX + code, PEER_OPTIONS);
             const recover = () => {
                 if (live.peer !== peer || live.retryTimer || (!peer.destroyed && !peer.disconnected)) return;
-                live.status = 'connecting';
-                updateLiveUI();
+                live.peerOnline = false;
+                updateLiveStatus();
                 live.retryTimer = setTimeout(() => {
                     live.retryTimer = null;
                     if (live.peer !== peer) return;
@@ -2084,9 +2334,10 @@
             };
             peer.on('open', () => {
                 if (live.peer !== peer) return;
-                live.status = 'online';
+                live.peerOnline = true;
                 live.error = '';
-                updateLiveUI();
+                updateLiveStatus();
+                openOwnerRelay();
             });
             peer.on('connection', acceptClient);
             peer.on('error', err => {
@@ -2095,6 +2346,7 @@
                     ? 'This session is still open elsewhere. Close other tabs hosting this game.'
                     : 'Connection problem. Check your internet connection.';
                 updateLiveUI();
+                if (err.type !== 'unavailable-id') openOwnerRelay(); // two tabs must not both answer on the relay
                 recover();
             });
             peer.on('disconnected', recover);
@@ -2141,6 +2393,8 @@
                 flushLive();
                 const firstHost = msg.role === 'remote' && !countClients('remote');
                 client.role = msg.role === 'remote' ? 'remote' : 'player';
+                sendTo(client.conn, { t: 'welcome', v: LIVE_PROTOCOL });
+                if (msg.v !== LIVE_PROTOCOL) toast('A connected device has an old version of this page. Refresh it.', 'error');
                 sendUpdates(client, () => true);
                 if (client.role === 'remote') sendTo(client.conn, { t: 'sound-status', status: live.soundStatus });
                 updateLiveUI();
@@ -2188,23 +2442,32 @@
             if (clientLink || live.status === 'off') return;
             const previous = live.sent;
             live.sent = {
-                game: JSON.stringify(gameState.gameData),
+                game: JSON.stringify(gameState.gameData, (key, v) => typeof v === 'string' && v.startsWith('data:') && isMediaKey(key) ? (key === 'audio' ? UPLOADED_SOUND : '') : v),
+                image: JSON.stringify(uploadedClueImage()),
                 state: JSON.stringify(buildHostState()),
                 content: JSON.stringify(buildPlayerContent()),
                 view: JSON.stringify(buildPlayerView())
             };
             const changed = channel => live.sent[channel] !== previous[channel];
-            if (changed('state')) live.rev++;
+            if (changed('state')) live.rev++; // what host commands are checked against
             live.clients.forEach(client => sendUpdates(client, changed));
         }
 
         // Large parts (game data, clue media) are separate messages, so they are only sent when they change.
+        // The last channel makes the device redraw, so it follows whenever an earlier one was sent.
         function sendUpdates(client, changed) {
-            const [large, small] = { remote: ['game', 'state'], player: ['content', 'view'] }[client.role] || [];
-            if (!large || (!changed(large) && !changed(small))) return;
-            const send = channel => sendTo(client.conn, `{"t":"${channel}","rev":${live.rev},"data":${live.sent[channel]}}`);
-            if (changed(large)) send(large);
-            send(small);
+            const channels = { remote: ['game', 'image', 'state'], player: ['content', 'view'] }[client.role] || [];
+            const last = channels[channels.length - 1];
+            if (!channels.some(changed)) return;
+            channels.filter(channel => channel === last || changed(channel)).forEach(channel => {
+                sendTo(client.conn, `{"t":"${channel}","rev":${live.rev},"data":${live.sent[channel]}}`);
+            });
+        }
+
+        // Hosts get an uploaded image only while its clue is open; sending them all at once is too slow on mobile data.
+        function uploadedClueImage() {
+            const image = gameState.activeModalClue?.clue.image;
+            return image?.startsWith('data:') ? image : null;
         }
 
         function buildHostState() {
@@ -2288,6 +2551,7 @@
             document.body.toggleAttribute('data-live', on);
             if (playerDisplay) document.body.dataset.role = 'display';
             else delete document.body.dataset.role;
+            updateSoundUnlock();
             document.getElementById('hostMissing').classList.toggle('hidden', !playerDisplay || hosts > 0);
             document.getElementById('liveOffPanel').classList.toggle('hidden', on);
             document.getElementById('liveOnPanel').classList.toggle('hidden', !on);
@@ -2342,48 +2606,86 @@
             const el = document.getElementById('clientStatus');
             el.textContent = text;
             el.classList.toggle('hidden', !text);
-            document.getElementById('liveStripStatus').textContent = text ? 'Not connected' : `Connected · code ${clientLink.code}`;
+            document.getElementById('liveStripStatus').textContent = text ? 'Not connected' : `Connected · code ${clientLink.code}${live.via === 'relay' ? ' · via relay' : ''}`;
         }
 
         function disconnectFromHost(text) {
-            const { peer } = live;
-            Object.assign(live, { peer: null, conn: null, pending: false });
+            const { attempt, conn } = live;
+            Object.assign(live, { attempt: null, conn: null, pending: false });
             clearInterval(live.pingTimer);
-            peer?.destroy();
+            clearTimeout(attempt?.relayTimer);
+            conn?.close();
+            attempt?.peer?.destroy();
+            attempt?.relay?.close();
             setClientStatus(text);
         }
 
+        // Tries a direct connection first and the relay shortly after; the first one that opens is used.
         async function connectToHost() {
-            setClientStatus(live.lastSeen ? 'Connection lost. Reconnecting…' : `Connecting to game ${clientLink.code}…`);
-            try {
-                await loadLiveLib('peer');
-            } catch {
-                setClientStatus('No internet connection. Retrying…');
-                setTimeout(connectToHost, RETRY_MS);
-                return;
-            }
-            const peer = live.peer = new Peer();
-            live.lastSeen = Date.now();
+            setClientStatus(live.via ? 'Connection lost. Reconnecting…' : `Connecting to game ${clientLink.code}…`);
+            const attempt = live.attempt = { peer: null, relay: null, relayTimer: null, peerError: null, relayFailed: false };
+            const isActive = () => live.attempt === attempt;
             const retry = text => {
-                if (live.peer !== peer) return;
+                if (!isActive()) return;
                 disconnectFromHost(text);
                 setTimeout(connectToHost, RETRY_MS);
             };
+            const use = (conn, via) => {
+                if (!isActive() || live.conn) { conn.close(); return; }
+                live.conn = conn;
+                live.via = via;
+                live.lastSeen = Date.now();
+                conn.on('data', raw => { if (live.conn === conn) handleHostMessage(raw); });
+                ['close', 'error'].forEach(name => conn.on(name, () => { if (live.conn === conn) retry('Connection lost. Reconnecting…'); }));
+                clearTimeout(attempt.relayTimer);
+                if (via === 'relay') attempt.peer?.destroy();
+                else attempt.relay?.close();
+                sendTo(conn, { t: 'hello', role: clientLink.role, key: clientLink.key, v: LIVE_PROTOCOL });
+            };
+            const startRelay = () => {
+                clearTimeout(attempt.relayTimer);
+                if (!isActive() || live.conn || attempt.relay) return;
+                attempt.relay = openClientRelay(conn => use(conn, 'relay'), () => {
+                    attempt.relayFailed = true;
+                    if (attempt.peerError && !live.conn) retry(attempt.peerError);
+                });
+            };
+            const directFailed = text => {
+                if (!isActive() || live.conn) return;
+                attempt.peerError = text;
+                if (attempt.relayFailed) retry(text);
+                else startRelay();
+            };
+
+            live.lastSeen = Date.now();
             live.pingTimer = setInterval(() => {
-                if (Date.now() - live.lastSeen > TIMEOUT_MS) retry('Connection lost. Reconnecting…');
+                if (Date.now() - live.lastSeen > TIMEOUT_MS) retry(live.conn ? 'Connection lost. Reconnecting…' : attempt.peerError || 'Could not connect. Retrying…');
             }, PING_MS);
+            attempt.relayTimer = setTimeout(startRelay, live.via === 'relay' ? 0 : DIRECT_HEAD_START_MS);
+
+            try {
+                await loadLiveLib('peer');
+            } catch {
+                directFailed('No internet connection. Retrying…');
+                return;
+            }
+            if (!isActive() || live.conn) return;
+            const peer = attempt.peer = new Peer(PEER_OPTIONS);
             peer.on('open', () => {
-                if (live.peer !== peer || live.conn) return;
-                const conn = live.conn = peer.connect(PEER_PREFIX + clientLink.code, { reliable: true });
-                conn.on('open', () => sendTo(conn, { t: 'hello', role: clientLink.role, key: clientLink.key }));
-                conn.on('data', raw => { if (live.peer === peer) handleHostMessage(raw); });
-                conn.on('close', () => retry('Connection lost. Reconnecting…'));
-                conn.on('error', () => retry('Connection lost. Reconnecting…'));
+                if (!isActive() || live.conn) return;
+                const conn = peer.connect(PEER_PREFIX + clientLink.code, { reliable: true });
+                conn.on('open', () => use(conn, 'direct'));
+                ['close', 'error'].forEach(name => conn.on(name, () => directFailed('Could not connect. Retrying…')));
             });
-            peer.on('error', err => {
-                if (live.conn?.open) return; // the direct link to the host still works
-                retry(err.type === 'peer-unavailable' ? `Game ${clientLink.code} isn't live right now. Retrying…` : 'Could not connect. Retrying…');
-            });
+            peer.on('error', err => directFailed(err.type === 'peer-unavailable'
+                ? `Game ${clientLink.code} isn't live right now. Retrying…`
+                : 'Could not connect. Retrying…'));
+        }
+
+        function warnOldVersion() {
+            if (live.versionWarned) return;
+            live.versionWarned = true;
+            toast('The main page and this device have different versions. Refresh both.', 'error');
         }
 
         function handleHostMessage(raw) {
@@ -2394,8 +2696,16 @@
                 case 'ping':
                     sendTo(live.conn, { t: 'pong' });
                     break;
+                case 'welcome':
+                    live.hostVersion = msg.v;
+                    if (msg.v !== LIVE_PROTOCOL) warnOldVersion();
+                    break;
                 case 'game':
+                    if (!live.hostVersion) warnOldVersion();
                     live.gameData = normalizeGameData(msg.data);
+                    break;
+                case 'image':
+                    live.clueImage = msg.data;
                     break;
                 case 'state':
                     live.rev = msg.rev;
@@ -2485,9 +2795,10 @@
             const catIdx = clampInt(data.catIdx, 0, 7, 0);
             const level = clampInt(data.level, 1, 8, 1);
             const toSet = list => new Set(Array.isArray(list) ? list : []);
+            const clue = findClue(catIdx, level);
             return {
                 ...data, catIdx, level,
-                clue: findClue(catIdx, level),
+                clue: live.clueImage ? { ...clue, image: live.clueImage } : clue,
                 basePoints: Number(data.basePoints) || 0,
                 betAmount: Number(data.betAmount) || 0,
                 stealPercent: Number(data.stealPercent) || 0,
@@ -2506,6 +2817,8 @@
             const contentKey = JSON.stringify([clue?.openId, question]);
             if (overlay.contentKey !== contentKey) {
                 overlay.contentKey = contentKey;
+                live.soundBlocked = false;
+                updateSoundUnlock();
                 const textEl = document.getElementById('playerClueText');
                 const { image } = renderClueContent(textEl, document.getElementById('playerClueMedia'), question);
                 textEl.classList.toggle('md:text-6xl', !image);
